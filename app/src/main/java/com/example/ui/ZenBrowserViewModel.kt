@@ -79,6 +79,22 @@ enum class FocusedPane {
     SECONDARY
 }
 
+data class NewTabSwitchPrompt(
+    val id: String = UUID.randomUUID().toString(),
+    val tabId: String,
+    val title: String,
+    val url: String
+)
+
+data class PendingLoginAttempt(
+    val tabId: String,
+    val domain: String,
+    val url: String,
+    val username: String,
+    val password: String,
+    val submittedAtMs: Long = System.currentTimeMillis()
+)
+
 data class ZenBrowserUiState(
     val workspaces: List<WorkspaceEntity> = emptyList(),
     val activeWorkspaceId: String = "ws_default",
@@ -126,9 +142,46 @@ data class ZenBrowserUiState(
     val isAppLocked: Boolean = false,
     val isImportTabsDialogVisible: Boolean = false,
     val statusBannerMessage: String? = null,
+    val pendingNewTabSwitchPrompt: NewTabSwitchPrompt? = null,
     val desktopModeTabIds: Set<String> = emptySet(),
-    val searchSuggestions: List<com.example.data.SearchSuggestionItem> = emptyList()
+    val searchSuggestions: List<com.example.data.SearchSuggestionItem> = emptyList(),
+    val oneTimeSearchEngineId: String? = null,
+    val isOneTimePrivateSearch: Boolean = false,
+    val pendingSavePasswordPrompt: PasswordEntity? = null,
+    val sitePermissions: List<com.example.data.SitePermissionEntity> = emptyList(),
+    val sitePreferences: List<com.example.data.SitePreferenceEntity> = emptyList(),
+    val tabSecuritySnapshots: Map<String, com.example.gecko.TabSecuritySnapshot> = emptyMap(),
+    val findInPageCurrent: Int = 0,
+    val findInPageTotal: Int = 0,
+    val findInPageMatchCase: Boolean = false,
+    val isQrScannerVisible: Boolean = false,
+    val shareSheetUrl: String? = null,
+    val shareSheetTitle: String? = null,
+    val isSiteInfoSheetVisible: Boolean = false,
+    val ttsIsSpeaking: Boolean = false,
+    val ttsPendingArticle: Pair<String, String>? = null
 ) {
+    val activeSecuritySnapshot: com.example.gecko.TabSecuritySnapshot?
+        get() = focusedTab?.id?.let { tabSecuritySnapshots[it] }
+
+    val focusedSitePreference: com.example.data.SitePreferenceEntity?
+        get() {
+            val url = focusedTab?.url.orEmpty()
+            if (url.isBlank() || url.startsWith("zen://")) return null
+            val host = ZenPrivacyEngine.extractHostDisplay(url).lowercase()
+            return sitePreferences.find { it.domain.equals(host, ignoreCase = true) }
+        }
+
+    val effectivePageZoomPercent: Int
+        get() = focusedSitePreference?.zoomPercent ?: sidebarConfig.pageZoomPercent
+
+    val effectiveForceDarkWebpages: Boolean
+        get() = focusedSitePreference?.forceDark ?: sidebarConfig.forceDarkWebpages
+
+    val activeOneTimeSearchEngineLabel: String?
+        get() = oneTimeSearchEngineId?.let { id ->
+            ZenPrivacyEngine.resolveSearchEngineLabel(id, customSearchEngines)
+        }
     val isFocusedTabDesktopMode: Boolean
         get() = desktopModeTabIds.contains(focusedTab?.id)
 
@@ -207,11 +260,30 @@ data class ZenBrowserUiState(
                 (!isPriv || ext.allowInPrivate) &&
                 matchesExtensionUrlPattern(url, ext.matchPatterns)
         }
+        val host = ZenPrivacyEngine.extractHostDisplay(url).lowercase()
+        val sitePref = sitePreferences.find { it.domain.equals(host, ignoreCase = true) }
+        val effectiveForceDark = sitePref?.forceDark ?: sidebarConfig.forceDarkWebpages
+        val effectiveZoom = sitePref?.zoomPercent ?: sidebarConfig.pageZoomPercent
         return buildList {
             zenMods.filter { it.isEnabled && it.cssPayload.isNotBlank() }
                 .forEach { add(it.cssPayload) }
             activeExts.filter { it.cssPayload.isNotBlank() }
                 .forEach { add(it.cssPayload) }
+            if (effectiveForceDark && !isReaderModeEnabled) {
+                add(ZenPrivacyEngine.buildForceDarkCss())
+            }
+            if (effectiveZoom != 100) {
+                add(ZenPrivacyEngine.buildPageZoomCss(effectiveZoom))
+            }
+            if (isReaderModeEnabled) {
+                add(
+                    ZenPrivacyEngine.buildReaderModeCss(
+                        theme = sidebarConfig.readingTheme,
+                        fontSizeSp = sidebarConfig.readingFontSizeSp,
+                        font = sidebarConfig.readingFont
+                    )
+                )
+            }
         }.joinToString("\n")
     }
 
@@ -230,13 +302,7 @@ data class ZenBrowserUiState(
     }
 
     val activeInjectedCss: String
-        get() = buildList {
-            zenMods.filter { it.isEnabled && it.cssPayload.isNotBlank() }
-                .forEach { add(it.cssPayload) }
-            activeFirefoxExtensionsForFocusedTab
-                .filter { it.cssPayload.isNotBlank() }
-                .forEach { add(it.cssPayload) }
-        }.joinToString("\n")
+        get() = focusedTab?.let { getInjectedCssForTab(it) } ?: ""
 
     val activeInjectedJs: String
         get() = activeFirefoxExtensionsForFocusedTab
@@ -329,8 +395,22 @@ private data class TransientSessionState(
     val isAppLocked: Boolean = false,
     val isImportTabsDialogVisible: Boolean = false,
     val statusBannerMessage: String? = null,
+    val pendingNewTabSwitchPrompt: NewTabSwitchPrompt? = null,
     val desktopModeTabIds: Set<String> = emptySet(),
-    val searchSuggestions: List<com.example.data.SearchSuggestionItem> = emptyList()
+    val searchSuggestions: List<com.example.data.SearchSuggestionItem> = emptyList(),
+    val oneTimeSearchEngineId: String? = null,
+    val isOneTimePrivateSearch: Boolean = false,
+    val pendingSavePasswordPrompt: PasswordEntity? = null,
+    val tabSecuritySnapshots: Map<String, com.example.gecko.TabSecuritySnapshot> = emptyMap(),
+    val findInPageCurrent: Int = 0,
+    val findInPageTotal: Int = 0,
+    val findInPageMatchCase: Boolean = false,
+    val isQrScannerVisible: Boolean = false,
+    val shareSheetUrl: String? = null,
+    val shareSheetTitle: String? = null,
+    val isSiteInfoSheetVisible: Boolean = false,
+    val ttsIsSpeaking: Boolean = false,
+    val ttsPendingArticle: Pair<String, String>? = null
 )
 
 class ZenBrowserViewModel(
@@ -341,16 +421,48 @@ class ZenBrowserViewModel(
     private val localSidebarConfig = MutableStateFlow(SidebarConfig())
     private val localPrivacyConfig = MutableStateFlow(PrivacyConfig())
 
+    @Volatile
+    private var cachedSitePermissions: List<com.example.data.SitePermissionEntity> = emptyList()
+    @Volatile
+    private var cachedSitePreferences: List<com.example.data.SitePreferenceEntity> = emptyList()
+
     init {
+        com.example.gecko.ZenPromptController.permissionDecisionLookup = { domain, permissionType ->
+            val d = domain.trim().lowercase()
+            cachedSitePermissions.firstOrNull {
+                it.domain.equals(d, ignoreCase = true) && it.permissionType == permissionType
+            }?.decision
+        }
+        com.example.gecko.ZenPromptController.permissionDecisionSaver = { domain, permissionType, decision ->
+            saveSitePermission(domain, permissionType, decision)
+        }
+        com.example.gecko.ZenPromptController.externalAppPreferenceLookup = { domain ->
+            val d = domain.trim().lowercase()
+            cachedSitePreferences.firstOrNull { it.domain.equals(d, ignoreCase = true) }?.openExternalApp
+        }
+        com.example.gecko.ZenPromptController.externalAppPreferenceSaver = { domain, allow ->
+            setSiteExternalAppPreference(domain, allow)
+        }
+
         viewModelScope.launch {
             repository.seedDefaultsIfEmpty()
             applyStartupLifecycleRules()
             applyHistoryDeletionPolicy()
         }
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000L)
+                runAutoUnloadSweepIfNeeded()
+            }
+        }
         repository.sidebarConfigFlow?.let { flow ->
             viewModelScope.launch {
                 flow.collect { config ->
                     localSidebarConfig.value = config
+                    repository.syncDownloadLocationToPrefs(
+                        config.customDownloadLocationUri,
+                        config.customDownloadLocationLabel
+                    )
                 }
             }
         }
@@ -381,11 +493,17 @@ class ZenBrowserViewModel(
             localPrivacyConfig,
             repository.customSearchEngines,
             repository.homeShortcuts,
-            sessionState
-        ) { priv, customEngines, shortcuts, sess ->
-            tuple4(priv, customEngines, shortcuts, sess)
+            sessionState,
+            combine(repository.sitePermissions, repository.sitePreferences) { perms, prefs ->
+                Pair(perms, prefs)
+            }
+        ) { priv, customEngines, shortcuts, sess, siteTuple ->
+            tuple5(priv, customEngines, shortcuts, sess, siteTuple)
         }
-    ) { workspaces, tabs, (mods, extensions, hist, dls, offline, pass), sidebarCfg, (privacyCfg, customEngines, shortcuts, session) ->
+    ) { workspaces, tabs, (mods, extensions, hist, dls, offline, pass), sidebarCfg, (privacyCfg, customEngines, shortcuts, session, siteTuple) ->
+        cachedSitePermissions = siteTuple.first
+        cachedSitePreferences = siteTuple.second
+
         val resolvedWorkspaceId = if (workspaces.any { it.id == session.activeWorkspaceId }) {
             session.activeWorkspaceId
         } else {
@@ -449,8 +567,24 @@ class ZenBrowserViewModel(
             isAppLocked = session.isAppLocked,
             isImportTabsDialogVisible = session.isImportTabsDialogVisible,
             statusBannerMessage = session.statusBannerMessage,
+            pendingNewTabSwitchPrompt = session.pendingNewTabSwitchPrompt,
             desktopModeTabIds = session.desktopModeTabIds,
-            searchSuggestions = session.searchSuggestions
+            searchSuggestions = session.searchSuggestions,
+            oneTimeSearchEngineId = session.oneTimeSearchEngineId,
+            isOneTimePrivateSearch = session.isOneTimePrivateSearch,
+            pendingSavePasswordPrompt = session.pendingSavePasswordPrompt,
+            sitePermissions = siteTuple.first,
+            sitePreferences = siteTuple.second,
+            tabSecuritySnapshots = session.tabSecuritySnapshots,
+            findInPageCurrent = session.findInPageCurrent,
+            findInPageTotal = session.findInPageTotal,
+            findInPageMatchCase = session.findInPageMatchCase,
+            isQrScannerVisible = session.isQrScannerVisible,
+            shareSheetUrl = session.shareSheetUrl,
+            shareSheetTitle = session.shareSheetTitle,
+            isSiteInfoSheetVisible = session.isSiteInfoSheetVisible,
+            ttsIsSpeaking = session.ttsIsSpeaking,
+            ttsPendingArticle = session.ttsPendingArticle
         )
     }.stateIn(
         scope = viewModelScope,
@@ -686,9 +820,13 @@ class ZenBrowserViewModel(
 
     internal fun activeAiProviderIdNow(): String = sessionState.value.activeAiProviderId
 
+    internal fun activeTabIdNow(): String = sessionState.value.activeTabId
+
     internal fun isSidebarBoxModeNow(): Boolean = sessionState.value.isSidebarBoxMode
 
     internal fun enabledSidebarToolsNow(): List<SidebarToolItem> = localSidebarConfig.value.enabledSidebarTools
+
+    internal fun sidebarConfigNow(): SidebarConfig = localSidebarConfig.value
 
     fun setSidebarBoxMode(enabled: Boolean) {
         sessionState.update {
@@ -754,7 +892,22 @@ class ZenBrowserViewModel(
     }
 
     fun setCenterTopSearchPopupVisible(visible: Boolean) {
-        sessionState.update { it.copy(isCenterTopSearchPopupVisible = visible) }
+        sessionState.update {
+            it.copy(
+                isCenterTopSearchPopupVisible = visible,
+                oneTimeSearchEngineId = if (!visible) null else it.oneTimeSearchEngineId,
+                isOneTimePrivateSearch = if (!visible) false else it.isOneTimePrivateSearch
+            )
+        }
+    }
+
+    fun clearOneTimeSearchOverride() {
+        sessionState.update {
+            it.copy(
+                oneTimeSearchEngineId = null,
+                isOneTimePrivateSearch = false
+            )
+        }
     }
 
     fun calculateNewTabSortOrder(): Int {
@@ -768,6 +921,7 @@ class ZenBrowserViewModel(
     }
 
     fun onNewTabButtonClicked() {
+        clearOneTimeSearchOverride()
         val cfg = localSidebarConfig.value
         if (cfg.urlBarPosition == UrlBarPosition.SIDEBAR_ONLY) {
             val state = uiState.value
@@ -806,6 +960,54 @@ class ZenBrowserViewModel(
             }
         } else {
             createNewTab("zen://home")
+        }
+    }
+
+    fun onNewTabWithSearchOption(
+        searchEngineId: String? = null,
+        isPrivateSearch: Boolean = false
+    ) {
+        val cfg = localSidebarConfig.value
+        val state = uiState.value
+        val effectivePrivate = isPrivateSearch || (state.activeWorkspace?.isPrivate == true)
+        val targetSortOrder = calculateNewTabSortOrder()
+        val newTab = TabEntity(
+            id = "tab_${UUID.randomUUID().toString().take(8)}",
+            workspaceId = state.activeWorkspaceId,
+            title = if (effectivePrivate) "Private Tab" else "New Tab",
+            url = "zen://home",
+            isPinned = false,
+            isEssential = false,
+            isPrivate = effectivePrivate,
+            sortOrder = targetSortOrder,
+            lastAccessed = System.currentTimeMillis()
+        )
+        val useSidebarSearch = !cfg.minimalSidePanel &&
+            cfg.urlBarPosition == UrlBarPosition.SIDEBAR_ONLY &&
+            cfg.singleToolbarNewTabBehavior == SingleToolbarNewTabBehavior.FOCUS_SIDEBAR_SEARCH
+        viewModelScope.launch {
+            repository.insertTab(newTab)
+            if (useSidebarSearch) {
+                sessionState.update {
+                    it.copy(
+                        activeTabId = newTab.id,
+                        isSidebarOpen = canOpenSidebarNow(),
+                        requestSidebarSearchFocus = canOpenSidebarNow(),
+                        oneTimeSearchEngineId = searchEngineId,
+                        isOneTimePrivateSearch = isPrivateSearch
+                    )
+                }
+            } else {
+                sessionState.update {
+                    it.copy(
+                        activeTabId = newTab.id,
+                        isSidebarOpen = false,
+                        isCenterTopSearchPopupVisible = true,
+                        oneTimeSearchEngineId = searchEngineId,
+                        isOneTimePrivateSearch = isPrivateSearch
+                    )
+                }
+            }
         }
     }
 
@@ -1113,11 +1315,53 @@ class ZenBrowserViewModel(
             } else {
                 sessionState.update { sess ->
                     sess.copy(
-                        statusBannerMessage = "Tab opened in background • '$title'"
+                        pendingNewTabSwitchPrompt = NewTabSwitchPrompt(
+                            tabId = newTab.id,
+                            title = title,
+                            url = sanitized.finalUrl
+                        )
                     )
                 }
             }
         }
+    }
+
+    fun switchToPromptedNewTab() {
+        val prompt = sessionState.value.pendingNewTabSwitchPrompt ?: return
+        sessionState.update { sess ->
+            if (sess.isSplitViewEnabled && sess.focusedPane == FocusedPane.SECONDARY) {
+                sess.copy(
+                    secondarySplitTabId = prompt.tabId,
+                    isSidebarOpen = false,
+                    isSidebarBoxMode = false,
+                    pendingNewTabSwitchPrompt = null
+                )
+            } else {
+                sess.copy(
+                    activeTabId = prompt.tabId,
+                    isSidebarOpen = false,
+                    isSidebarBoxMode = false,
+                    pendingNewTabSwitchPrompt = null
+                )
+            }
+        }
+    }
+
+    fun dismissNewTabSwitchPrompt() {
+        sessionState.update { it.copy(pendingNewTabSwitchPrompt = null) }
+    }
+
+    fun pendingNewTabSwitchPromptNow(): NewTabSwitchPrompt? =
+        sessionState.value.pendingNewTabSwitchPrompt
+
+    fun translateFocusedTab() {
+        val tab = uiState.value.focusedTab
+        if (tab == null || (!tab.url.startsWith("http://") && !tab.url.startsWith("https://"))) {
+            showBanner("Open a webpage to translate")
+            return
+        }
+        sessionState.update { it.copy(isSidebarOpen = false) }
+        com.example.gecko.ZenGeckoManager.translateTabToEnglish(tab.id)
     }
 
     fun createNewTabInWorkspace(workspaceId: String) {
@@ -1264,21 +1508,39 @@ class ZenBrowserViewModel(
         }
     }
 
-    /** Closes every tab of the current workspace (essentials are kept). */
+    /** Closes every unpinned, non-essential tab of the current workspace (pinned and essential tabs are kept). */
     fun closeAllTabsInWorkspace() {
         val state = uiState.value
-        val ids = state.allTabs.filter { it.workspaceId == state.activeWorkspaceId && !it.isEssential }.map { it.id }
+        val ids = state.allTabs.filter {
+            it.workspaceId == state.activeWorkspaceId && !it.isEssential && !it.isPinned
+        }.map { it.id }
         if (ids.isEmpty()) return
+        val idsSet = ids.toSet()
         ids.forEach {
             tabHistoryStacks.remove(it)
             tabForwardStacks.remove(it)
+            pendingLoginAttempts.remove(it)
             com.example.gecko.ZenGeckoManager.removeSession(it)
             com.example.ui.components.ZenWebViewManager.remove(it)
         }
+        val survivingFallback = state.allTabs
+            .filter { it.id !in idsSet && (it.workspaceId == state.activeWorkspaceId || it.isEssential) }
+            .maxByOrNull { it.lastAccessed }
+            ?: state.allTabs.firstOrNull { it.id !in idsSet }
         viewModelScope.launch {
             ids.forEach { repository.deleteTab(it) }
-            sessionState.update { it.copy(isSplitViewEnabled = false, secondarySplitTabId = null) }
-            showBanner("Closed ${ids.size} tabs")
+            sessionState.update { sess ->
+                val nextActive = if (sess.activeTabId in idsSet) {
+                    survivingFallback?.id ?: sess.activeTabId
+                } else sess.activeTabId
+                val secondaryClosed = sess.secondarySplitTabId != null && sess.secondarySplitTabId in idsSet
+                sess.copy(
+                    activeTabId = nextActive,
+                    isSplitViewEnabled = if (secondaryClosed || sess.activeTabId in idsSet) false else sess.isSplitViewEnabled,
+                    secondarySplitTabId = if (secondaryClosed) null else sess.secondarySplitTabId
+                )
+            }
+            showBanner("Closed ${ids.size} unpinned tabs")
         }
     }
 
@@ -1447,7 +1709,13 @@ class ZenBrowserViewModel(
 
     fun performTabSwipeAction(tab: TabEntity, isRightSwipe: Boolean) {
         val cfg = localSidebarConfig.value
-        val action = if (isRightSwipe) cfg.tabSwipeRightAction else cfg.tabSwipeLeftAction
+        val rawAction = if (isRightSwipe) cfg.tabSwipeRightAction else cfg.tabSwipeLeftAction
+        // Pinned tabs unload instead of closing when swiped
+        val action = if (tab.isPinned && rawAction == TabSwipeAction.CLOSE) {
+            TabSwipeAction.UNLOAD
+        } else {
+            rawAction
+        }
         when (action) {
             TabSwipeAction.UNLOAD -> unloadTab(tab)
             TabSwipeAction.CLOSE -> closeTab(tab.id)
@@ -1770,49 +2038,34 @@ class ZenBrowserViewModel(
     }
 
     fun detectMediaForTab(url: String) {
-        val domain = runCatching { java.net.URI(url).host ?: "media.site" }.getOrDefault("media.site")
-        val isVideoSite = url.contains("youtube", ignoreCase = true) || url.contains("vimeo", ignoreCase = true) || url.contains("hydra", ignoreCase = true) || url.endsWith(".mp4") || url.endsWith(".m3u8")
-        
-        val streams = if (isVideoSite || url.length > 10) {
-            listOf(
-                com.example.data.DetectedMediaStream(
-                    id = "stream_1080",
-                    resolution = "1920x1080",
-                    format = "HLS",
-                    bitrate = "5.4 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 501,
-                    estimatedSize = "501.6 MB",
-                    url = url,
-                    isBest = true
-                ),
-                com.example.data.DetectedMediaStream(
-                    id = "stream_720",
-                    resolution = "1280x720",
-                    format = "HLS",
-                    bitrate = "2.8 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 501,
-                    estimatedSize = "260.4 MB",
-                    url = url
-                ),
-                com.example.data.DetectedMediaStream(
-                    id = "stream_480",
-                    resolution = "854x480",
-                    format = "HLS",
-                    bitrate = "1.2 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 501,
-                    estimatedSize = "112.0 MB",
-                    url = url
-                )
-            )
-        } else emptyList()
-
-        sessionState.update { it.copy(detectedMediaStreams = streams) }
+        val tabId = uiState.value.focusedTab?.id ?: ""
+        if (url.isNotBlank() && tabId.isNotBlank()) {
+            val lower = url.lowercase()
+            if (lower.contains(".m3u8") || lower.contains(".mpd") || lower.endsWith(".mp4") ||
+                lower.endsWith(".webm") || lower.endsWith(".mp3") || lower.endsWith(".m4a")
+            ) {
+                com.example.mediacapture.ZenMediaSniffer.recordCandidate(tabId, url)
+            }
+        }
+        viewModelScope.launch {
+            val inspected = if (tabId.isNotBlank()) {
+                com.example.mediacapture.ZenMediaSniffer.inspectStreamsForTab(tabId)
+            } else {
+                emptyList()
+            }
+            sessionState.update { it.copy(detectedMediaStreams = inspected) }
+        }
     }
 
     fun addDownloadFromMediaStream(stream: com.example.data.DetectedMediaStream) {
+        if (stream.url.startsWith("http://", ignoreCase = true) ||
+            stream.url.startsWith("https://", ignoreCase = true)
+        ) {
+            com.example.gecko.ZenGeckoManager.downloadUrl(stream.url)
+            openSheet(ActiveModalSheet.ADVANCED_DOWNLOAD_MANAGER)
+            showBanner("Started downloading ${stream.resolution}")
+            return
+        }
         viewModelScope.launch {
             val title = uiState.value.mediaPlaybackState.title.ifBlank { "Media_Video_Stream.mp4" }
             val domain = runCatching { java.net.URI(stream.url).host ?: "media" }.getOrDefault("media")
@@ -1822,19 +2075,19 @@ class ZenBrowserViewModel(
                 url = stream.url,
                 mimeType = stream.mimeType,
                 timestamp = System.currentTimeMillis(),
-                totalBytes = 525860864L,
+                totalBytes = 0L,
                 status = "DOWNLOADING",
-                downloadedBytes = 234153574L,
-                speedBytesPerSec = 21181235L,
-                etaSeconds = 88L,
+                downloadedBytes = 0L,
+                speedBytesPerSec = 0L,
+                etaSeconds = 0L,
                 totalSegments = stream.segmentsCount,
-                completedSegments = (stream.segmentsCount * 0.44f).toInt(),
+                completedSegments = 0,
                 isResumable = true,
                 isWifiOnly = false,
                 speedLimitKbps = 0L,
                 sourceDomain = domain,
-                avgSpeedMbps = 4.4f,
-                peakSpeedMbps = 15.3f
+                avgSpeedMbps = 0f,
+                peakSpeedMbps = 0f
             )
             repository.insertDownloadItem(newDownload)
             openSheet(ActiveModalSheet.ADVANCED_DOWNLOAD_MANAGER)
@@ -1994,6 +2247,146 @@ class ZenBrowserViewModel(
         }
     }
 
+    fun importBrowserData(
+        result: com.example.importer.BrowserExtractionResult,
+        includePasswords: Boolean,
+        includeBookmarks: Boolean,
+        includeTabs: Boolean,
+        includeHistory: Boolean,
+        targetWorkspaceId: String? = null
+    ) {
+        viewModelScope.launch {
+            val targetWsId = targetWorkspaceId ?: uiState.value.activeWorkspaceId
+            var currentSort = calculateNewTabSortOrder()
+            var pwCount = 0
+            var bmCount = 0
+            var tabCount = 0
+            var histCount = 0
+            var firstTabId: String? = null
+
+            if (includePasswords) {
+                for (pw in result.passwords) {
+                    if (pw.username.isBlank() || pw.password.isBlank()) continue
+                    repository.insertPassword(
+                        PasswordEntity(
+                            id = "pw_${UUID.randomUUID().toString().take(8)}",
+                            domain = pw.domain,
+                            url = pw.url,
+                            username = pw.username,
+                            password = pw.password
+                        )
+                    )
+                    pwCount++
+                }
+            }
+
+            if (includeBookmarks) {
+                val existingBookmarkUrls = uiState.value.allTabs
+                    .filter { it.isBookmarked }
+                    .map { it.url.trimEnd('/').lowercase() }
+                    .toHashSet()
+                for (bm in result.bookmarks) {
+                    val sanitized = ZenPrivacyEngine.resolveInputToUrl(
+                        rawInput = bm.url,
+                        privacyConfig = uiState.value.privacyConfig,
+                        isPrivateContext = false,
+                        customEngines = uiState.value.customSearchEngines,
+                        fakeSearchTrigger = uiState.value.sidebarConfig.fakeSearchQueryTrigger
+                    )
+                    val norm = sanitized.finalUrl.trimEnd('/').lowercase()
+                    if (!existingBookmarkUrls.add(norm)) continue
+                    repository.insertTab(
+                        TabEntity(
+                            id = "bm_${UUID.randomUUID().toString().take(8)}",
+                            workspaceId = targetWsId,
+                            title = bm.title.ifBlank { ZenPrivacyEngine.extractHostDisplay(sanitized.finalUrl) },
+                            url = sanitized.finalUrl,
+                            isPinned = false,
+                            isEssential = false,
+                            isBookmarked = true,
+                            isUnloaded = true,
+                            isPrivate = false,
+                            sortOrder = currentSort++,
+                            lastAccessed = System.currentTimeMillis()
+                        )
+                    )
+                    bmCount++
+                }
+            }
+
+            if (includeTabs) {
+                for ((index, imp) in result.tabs.withIndex()) {
+                    val sanitized = ZenPrivacyEngine.resolveInputToUrl(
+                        rawInput = imp.url,
+                        privacyConfig = uiState.value.privacyConfig,
+                        isPrivateContext = false,
+                        customEngines = uiState.value.customSearchEngines,
+                        fakeSearchTrigger = uiState.value.sidebarConfig.fakeSearchQueryTrigger
+                    )
+                    val tabId = "tab_${UUID.randomUUID().toString().take(8)}"
+                    if (index == 0) firstTabId = tabId
+                    repository.insertTab(
+                        TabEntity(
+                            id = tabId,
+                            workspaceId = targetWsId,
+                            title = imp.title.ifBlank { ZenPrivacyEngine.extractHostDisplay(sanitized.finalUrl) },
+                            url = sanitized.finalUrl,
+                            isPinned = false,
+                            isEssential = false,
+                            isBookmarked = false,
+                            isUnloaded = false,
+                            isPrivate = false,
+                            sortOrder = currentSort++,
+                            lastAccessed = System.currentTimeMillis()
+                        )
+                    )
+                    tabCount++
+                }
+            }
+
+            if (includeHistory) {
+                for (entry in result.history) {
+                    val sanitized = ZenPrivacyEngine.resolveInputToUrl(
+                        rawInput = entry.url,
+                        privacyConfig = uiState.value.privacyConfig,
+                        isPrivateContext = false,
+                        customEngines = uiState.value.customSearchEngines,
+                        fakeSearchTrigger = uiState.value.sidebarConfig.fakeSearchQueryTrigger
+                    )
+                    repository.insertHistoryEntry(
+                        HistoryEntryEntity(
+                            id = "hist_${UUID.randomUUID().toString().take(8)}",
+                            url = sanitized.finalUrl,
+                            title = entry.title.ifBlank { ZenPrivacyEngine.extractHostDisplay(sanitized.finalUrl) },
+                            timestamp = entry.visitedAt
+                        )
+                    )
+                    histCount++
+                }
+            }
+
+            val parts = buildList {
+                if (pwCount > 0) add("$pwCount passwords")
+                if (bmCount > 0) add("$bmCount bookmarks")
+                if (tabCount > 0) add("$tabCount tabs")
+                if (histCount > 0) add("$histCount history")
+            }
+            val banner = if (parts.isEmpty()) {
+                "No browser data selected to import"
+            } else {
+                "Imported ${parts.joinToString(", ")} from ${result.browserName}"
+            }
+
+            sessionState.update { sess ->
+                sess.copy(
+                    activeTabId = firstTabId ?: sess.activeTabId,
+                    isImportTabsDialogVisible = false,
+                    statusBannerMessage = banner
+                )
+            }
+        }
+    }
+
     fun updateBackgroundPlayEnabled(enabled: Boolean) {
         updateSidebarConfig { it.copy(backgroundPlayEnabled = enabled) }
     }
@@ -2100,16 +2493,156 @@ class ZenBrowserViewModel(
         updateSidebarConfig { it.copy(playInWindowPipEnabled = enabled) }
     }
 
+    private val pendingLoginAttempts = mutableMapOf<String, PendingLoginAttempt>()
+
+    private fun normalizeDomainForCred(domain: String): String =
+        domain.trim().lowercase().removePrefix("www.")
+
+    private fun domainsShareSite(d1: String, d2: String): Boolean {
+        val a = normalizeDomainForCred(d1)
+        val b = normalizeDomainForCred(d2)
+        if (a.isBlank() || b.isBlank()) return false
+        if (a == b || a.endsWith(".$b") || b.endsWith(".$a")) return true
+        val partsA = a.split(".")
+        val partsB = b.split(".")
+        if (partsA.size >= 2 && partsB.size >= 2) {
+            val rootA = "${partsA[partsA.size - 2]}.${partsA.last()}"
+            val rootB = "${partsB[partsB.size - 2]}.${partsB.last()}"
+            return rootA == rootB
+        }
+        return false
+    }
+
+    private fun isCredentialAlreadySavedIdentical(domain: String, username: String, password: String): Boolean {
+        return uiState.value.savedPasswords.any { saved ->
+            domainsShareSite(saved.domain, domain) &&
+                saved.username.equals(username.trim(), ignoreCase = true) &&
+                saved.password == password
+        }
+    }
+
+    private fun extractPathForLoginCompare(rawUrl: String): String {
+        return runCatching {
+            val u = java.net.URI(rawUrl)
+            (u.rawPath ?: "/").trimEnd('/').lowercase().ifEmpty { "/" }
+        }.getOrDefault("")
+    }
+
+    private fun looksLikeFailedLoginUrl(newUrl: String, attemptUrl: String): Boolean {
+        val lower = newUrl.lowercase()
+        if (lower.contains("error=") ||
+            lower.contains("login_error") ||
+            lower.contains("auth_error") ||
+            lower.contains("failed=") ||
+            lower.contains("invalid=") ||
+            lower.contains("incorrect")
+        ) {
+            return true
+        }
+        val newPath = extractPathForLoginCompare(newUrl)
+        val oldPath = extractPathForLoginCompare(attemptUrl)
+        if (newPath == oldPath && (lower.contains("login") || lower.contains("signin") || lower.contains("auth"))) {
+            return true
+        }
+        return false
+    }
+
+    fun onPendingLoginSubmit(
+        tabId: String,
+        domain: String,
+        url: String,
+        username: String,
+        password: String
+    ) {
+        val cleanDomain = domain.trim().lowercase()
+        if (cleanDomain.isBlank() || password.isBlank()) return
+        if (isCredentialAlreadySavedIdentical(cleanDomain, username, password)) return
+        pendingLoginAttempts[tabId] = PendingLoginAttempt(
+            tabId = tabId,
+            domain = cleanDomain,
+            url = url,
+            username = username.trim(),
+            password = password
+        )
+    }
+
+    fun onLoginSuccessConfirmed(
+        tabId: String?,
+        domain: String,
+        url: String,
+        username: String,
+        password: String
+    ) {
+        if (tabId != null) {
+            pendingLoginAttempts.remove(tabId)
+        }
+        val cleanDomain = domain.trim().lowercase()
+        if (cleanDomain.isBlank() || password.isBlank()) return
+        if (isCredentialAlreadySavedIdentical(cleanDomain, username, password)) return
+        sessionState.update {
+            it.copy(
+                pendingSavePasswordPrompt = PasswordEntity(
+                    domain = cleanDomain,
+                    url = url,
+                    username = username.trim(),
+                    password = password
+                )
+            )
+        }
+    }
+
+    fun confirmSavePendingPassword(
+        usernameOverride: String? = null,
+        passwordOverride: String? = null
+    ) {
+        val pending = sessionState.value.pendingSavePasswordPrompt ?: return
+        val finalUser = (usernameOverride ?: pending.username).trim()
+        val finalPass = passwordOverride ?: pending.password
+        if (finalPass.isBlank()) {
+            dismissSavePendingPassword()
+            return
+        }
+        val existingMatch = uiState.value.savedPasswords.firstOrNull { saved ->
+            domainsShareSite(saved.domain, pending.domain) &&
+                saved.username.equals(finalUser, ignoreCase = true)
+        }
+        val toSave = if (existingMatch != null) {
+            existingMatch.copy(
+                url = pending.url.ifBlank { existingMatch.url },
+                password = finalPass
+            )
+        } else {
+            pending.copy(
+                username = finalUser,
+                password = finalPass
+            )
+        }
+        sessionState.update { it.copy(pendingSavePasswordPrompt = null) }
+        viewModelScope.launch {
+            repository.insertPassword(toSave)
+            showBanner(
+                if (existingMatch != null) "Updated saved login for ${toSave.domain}"
+                else "Saved login details for ${toSave.domain}"
+            )
+        }
+    }
+
+    fun dismissSavePendingPassword() {
+        sessionState.update { it.copy(pendingSavePasswordPrompt = null) }
+    }
+
     fun navigateFocusedTab(rawInput: String) {
         val state = uiState.value
         val targetTab = state.focusedTab
         val isPrivate = state.isCurrentContextPrivate
+        val engineOverride = sessionState.value.oneTimeSearchEngineId
         val sanitized = ZenPrivacyEngine.resolveInputToUrl(
             rawInput = rawInput,
             privacyConfig = state.privacyConfig,
             isPrivateContext = isPrivate,
             customEngines = state.customSearchEngines,
-            fakeSearchTrigger = state.sidebarConfig.fakeSearchQueryTrigger
+            fakeSearchTrigger = state.sidebarConfig.fakeSearchQueryTrigger,
+            overrideSearchEngineId = engineOverride
         )
 
         recordSanitizationMetrics(sanitized.strippedParamsCount, sanitized.upgradedToHttps)
@@ -2119,7 +2652,9 @@ class ZenBrowserViewModel(
                 isCenterTopSearchPopupVisible = false,
                 requestSidebarSearchFocus = false,
                 isSidebarOpen = false,
-                isSidebarBoxMode = false
+                isSidebarBoxMode = false,
+                oneTimeSearchEngineId = null,
+                isOneTimePrivateSearch = false
             )
         }
 
@@ -2158,6 +2693,30 @@ class ZenBrowserViewModel(
         val tab = state.allTabs.find { it.id == tabId } ?: return
         val cleanTitle = title?.takeIf { it.isNotBlank() && !it.startsWith("http") }
             ?: ZenPrivacyEngine.extractHostDisplay(url)
+
+        // Check whether a recent pending login submission succeeded via navigation redirect
+        val pendingAttempt = pendingLoginAttempts[tabId]
+        if (pendingAttempt != null) {
+            val ageMs = System.currentTimeMillis() - pendingAttempt.submittedAtMs
+            if (ageMs > 45_000L) {
+                pendingLoginAttempts.remove(tabId)
+            } else if (url.startsWith("http")) {
+                val newHost = runCatching { java.net.URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
+                if (domainsShareSite(newHost, pendingAttempt.domain) &&
+                    url.trimEnd('/') != pendingAttempt.url.trimEnd('/') &&
+                    !looksLikeFailedLoginUrl(url, pendingAttempt.url) &&
+                    extractPathForLoginCompare(url) != extractPathForLoginCompare(pendingAttempt.url)
+                ) {
+                    onLoginSuccessConfirmed(
+                        tabId = tabId,
+                        domain = pendingAttempt.domain,
+                        url = url,
+                        username = pendingAttempt.username,
+                        password = pendingAttempt.password
+                    )
+                }
+            }
+        }
 
         val tabWorkspace = state.workspaces.find { it.id == tab.workspaceId }
         val isPrivateContext = tab.isPrivate || (tabWorkspace?.isPrivate == true)
@@ -2441,6 +3000,17 @@ class ZenBrowserViewModel(
         updateSidebarConfig { it.copy(openHistoryInNewTab = openHistoryInNewTab) }
     }
 
+    fun updateDownloadLocation(uri: String?, label: String) {
+        val cleanLabel = label.ifBlank { "Default (Downloads)" }
+        repository.syncDownloadLocationToPrefs(uri, cleanLabel)
+        updateSidebarConfig {
+            it.copy(
+                customDownloadLocationUri = uri,
+                customDownloadLocationLabel = cleanLabel
+            )
+        }
+    }
+
     fun updateNotificationSettings(
         showTabCloseNotification: Boolean? = null,
         showActionNotifications: Boolean? = null
@@ -2597,18 +3167,24 @@ class ZenBrowserViewModel(
         }
     }
 
+    fun updateMinimalSidePanel(enabled: Boolean) {
+        updateSidebarConfig { it.copy(minimalSidePanel = enabled) }
+    }
+
     fun updateSidebarGlassAndColor(
         blurIntensity: Float? = null,
         sidebarOpacity: Float? = null,
         liquidGlassEnabled: Boolean? = null,
         colorMode: SidebarColorMode? = null,
-        customColorHex: Long? = null
+        customColorHex: Long? = null,
+        continuousBlurEnabled: Boolean? = null
     ) {
         updateSidebarConfig { cfg ->
             cfg.copy(
                 glassBlurIntensity = blurIntensity?.coerceIn(0f, 1f) ?: cfg.glassBlurIntensity,
                 sidebarOpacity = sidebarOpacity?.coerceIn(0f, 1f) ?: cfg.sidebarOpacity,
                 liquidGlassEnabled = liquidGlassEnabled ?: cfg.liquidGlassEnabled,
+                continuousBlurEnabled = true,
                 sidebarColorMode = colorMode ?: cfg.sidebarColorMode,
                 sidebarCustomColorHex = customColorHex ?: cfg.sidebarCustomColorHex
             )
@@ -2652,8 +3228,13 @@ class ZenBrowserViewModel(
     }
 
     fun resetSidebarDefaults() {
+        saveSidebarConfigJob?.cancel()
         val defaultCfg = SidebarConfig(hasCompletedTutorial = true)
         localSidebarConfig.value = defaultCfg
+        repository.syncDownloadLocationToPrefs(
+            defaultCfg.customDownloadLocationUri,
+            defaultCfg.customDownloadLocationLabel
+        )
         viewModelScope.launch {
             repository.saveSidebarConfig(defaultCfg)
         }
@@ -3418,10 +3999,30 @@ class ZenBrowserViewModel(
     }
 
     fun clearBrowsingDataAndUnpinnedTabs(onCleared: () -> Unit) {
-        tabHistoryStacks.clear()
-        tabForwardStacks.clear()
+        val state = uiState.value
+        val clearedIds = state.allTabs.filter { !it.isPinned && !it.isEssential }.map { it.id }.toSet()
+        clearedIds.forEach { id ->
+            tabHistoryStacks.remove(id)
+            tabForwardStacks.remove(id)
+            pendingLoginAttempts.remove(id)
+        }
+        val survivingFallback = state.allTabs
+            .filter { it.id !in clearedIds && (it.workspaceId == state.activeWorkspaceId || it.isEssential) }
+            .maxByOrNull { it.lastAccessed }
+            ?: state.allTabs.firstOrNull { it.id !in clearedIds }
         viewModelScope.launch {
             repository.clearUnpinnedTabs()
+            sessionState.update { sess ->
+                val nextActive = if (sess.activeTabId in clearedIds) {
+                    survivingFallback?.id ?: sess.activeTabId
+                } else sess.activeTabId
+                val secondaryClosed = sess.secondarySplitTabId != null && sess.secondarySplitTabId in clearedIds
+                sess.copy(
+                    activeTabId = nextActive,
+                    isSplitViewEnabled = if (secondaryClosed || sess.activeTabId in clearedIds) false else sess.isSplitViewEnabled,
+                    secondarySplitTabId = if (secondaryClosed) null else sess.secondarySplitTabId
+                )
+            }
             onCleared()
         }
     }
@@ -3441,16 +4042,70 @@ class ZenBrowserViewModel(
     }
 
     fun toggleFindInPage(visible: Boolean) {
+        val tabId = uiState.value.focusedTab?.id
+        if (!visible && tabId != null) {
+            com.example.gecko.ZenGeckoManager.clearFindInPage(tabId)
+        }
         sessionState.update {
             it.copy(
                 isFindInPageVisible = visible,
-                findInPageQuery = if (!visible) "" else it.findInPageQuery
+                findInPageQuery = if (!visible) "" else it.findInPageQuery,
+                findInPageCurrent = if (!visible) 0 else it.findInPageCurrent,
+                findInPageTotal = if (!visible) 0 else it.findInPageTotal
             )
         }
     }
 
     fun updateFindInPageQuery(query: String) {
         sessionState.update { it.copy(findInPageQuery = query) }
+        val tabId = uiState.value.focusedTab?.id ?: return
+        if (query.isBlank()) {
+            com.example.gecko.ZenGeckoManager.clearFindInPage(tabId)
+            sessionState.update { it.copy(findInPageCurrent = 0, findInPageTotal = 0) }
+            return
+        }
+        com.example.gecko.ZenGeckoManager.findInPage(
+            tabId = tabId,
+            query = query,
+            backward = false,
+            matchCase = uiState.value.findInPageMatchCase
+        ) { found, current, total ->
+            sessionState.update {
+                it.copy(
+                    findInPageCurrent = if (found) current else 0,
+                    findInPageTotal = if (found) total else 0
+                )
+            }
+        }
+    }
+
+    fun stepFindInPage(backward: Boolean) {
+        val state = uiState.value
+        val tabId = state.focusedTab?.id ?: return
+        val q = state.findInPageQuery
+        if (q.isBlank()) return
+        com.example.gecko.ZenGeckoManager.findInPage(
+            tabId = tabId,
+            query = q,
+            backward = backward,
+            matchCase = state.findInPageMatchCase
+        ) { found, current, total ->
+            sessionState.update {
+                it.copy(
+                    findInPageCurrent = if (found) current else 0,
+                    findInPageTotal = if (found) total else 0
+                )
+            }
+        }
+    }
+
+    fun toggleFindInPageMatchCase() {
+        val next = !uiState.value.findInPageMatchCase
+        sessionState.update { it.copy(findInPageMatchCase = next) }
+        val q = uiState.value.findInPageQuery
+        if (q.isNotBlank()) {
+            updateFindInPageQuery(q)
+        }
     }
 
     fun showBanner(message: String?) {
@@ -3464,12 +4119,327 @@ class ZenBrowserViewModel(
         sessionState.update { it.copy(statusBannerMessage = filtered) }
     }
 
+    fun updateReadingTheme(theme: com.example.data.ReadingTheme) {
+        updateSidebarConfig { it.copy(readingTheme = theme) }
+    }
+
+    fun updateReadingFontSize(fontSizeSp: Int) {
+        updateSidebarConfig { it.copy(readingFontSizeSp = fontSizeSp.coerceIn(14, 28)) }
+    }
+
+    fun updateReadingFont(font: com.example.data.ReadingFont) {
+        updateSidebarConfig { it.copy(readingFont = font) }
+    }
+
+    fun updateForceDarkWebpages(enabled: Boolean) {
+        updateSidebarConfig { it.copy(forceDarkWebpages = enabled) }
+    }
+
+    fun updatePageZoomPercent(percent: Int) {
+        updateSidebarConfig { it.copy(pageZoomPercent = percent.coerceIn(50, 200)) }
+    }
+
+    fun updateAutoUnloadMinutes(minutes: Int) {
+        updateSidebarConfig { it.copy(autoUnloadMinutes = minutes.coerceAtLeast(0)) }
+    }
+
+    fun updateBottomBarSwipeTabSwitch(enabled: Boolean) {
+        updateSidebarConfig { it.copy(bottomBarSwipeTabSwitch = enabled) }
+    }
+
+    fun switchToAdjacentTab(next: Boolean) {
+        val state = uiState.value
+        val candidates = (state.currentWorkspacePinnedTabs + state.currentWorkspaceOpenTabs)
+        if (candidates.size <= 1) return
+        val currentId = state.focusedTab?.id ?: return
+        val idx = candidates.indexOfFirst { it.id == currentId }
+        if (idx < 0) return
+        val targetIdx = if (next) (idx + 1) % candidates.size else (idx - 1 + candidates.size) % candidates.size
+        selectTab(candidates[targetIdx].id)
+    }
+
+    fun setTabFolder(tab: TabEntity, folderName: String) {
+        val cleanFolder = folderName.trim()
+        viewModelScope.launch {
+            repository.updateTab(tab.copy(folderName = cleanFolder))
+            showBanner(if (cleanFolder.isBlank()) "Removed from folder" else "Moved to '$cleanFolder'")
+        }
+    }
+
+    fun updateWorkspaceContainerIsolation(workspace: WorkspaceEntity, isolated: Boolean, customContainerId: String = "") {
+        viewModelScope.launch {
+            val nextCid = customContainerId.trim().ifBlank { workspace.containerId.ifBlank { "zen_ws_${workspace.id}" } }
+            repository.updateWorkspace(
+                workspace.copy(
+                    isContainerIsolated = isolated,
+                    containerId = nextCid
+                )
+            )
+            // Recreate existing active sessions in this workspace so GeckoView binds the updated container context
+            uiState.value.allTabs
+                .filter { it.workspaceId == workspace.id }
+                .forEach { com.example.gecko.ZenGeckoManager.removeSession(it.id) }
+            showBanner(if (isolated) "${workspace.name} container isolated" else "${workspace.name} shares default container")
+        }
+    }
+
+    fun saveSitePermission(domain: String, permissionType: String, decision: String) {
+        viewModelScope.launch {
+            repository.saveSitePermission(domain, permissionType, decision)
+        }
+    }
+
+    fun deleteSitePermission(id: String) {
+        viewModelScope.launch {
+            repository.deleteSitePermission(id)
+        }
+    }
+
+    fun clearSitePermissionsForDomain(domain: String) {
+        viewModelScope.launch {
+            repository.clearSitePermissionsForDomain(domain)
+            showBanner("Reset permissions for $domain")
+        }
+    }
+
+    fun setSiteZoomPercent(domain: String, zoomPercent: Int?) {
+        val d = domain.trim().lowercase()
+        if (d.isBlank()) return
+        viewModelScope.launch {
+            val existing = repository.getSitePreference(d) ?: com.example.data.SitePreferenceEntity(domain = d)
+            repository.saveSitePreference(existing.copy(zoomPercent = zoomPercent?.coerceIn(50, 200)))
+        }
+    }
+
+    fun setSiteForceDark(domain: String, forceDark: Boolean?) {
+        val d = domain.trim().lowercase()
+        if (d.isBlank()) return
+        viewModelScope.launch {
+            val existing = repository.getSitePreference(d) ?: com.example.data.SitePreferenceEntity(domain = d)
+            repository.saveSitePreference(existing.copy(forceDark = forceDark))
+        }
+    }
+
+    fun setSiteExternalAppPreference(domain: String, allow: Boolean?) {
+        val d = domain.trim().lowercase()
+        if (d.isBlank()) return
+        viewModelScope.launch {
+            val existing = repository.getSitePreference(d) ?: com.example.data.SitePreferenceEntity(domain = d)
+            repository.saveSitePreference(existing.copy(openExternalApp = allow))
+        }
+    }
+
+    fun onTabSecurityChanged(tabId: String, snapshot: com.example.gecko.TabSecuritySnapshot) {
+        sessionState.update { current ->
+            val updatedMap = current.tabSecuritySnapshots.toMutableMap().apply {
+                put(tabId, snapshot)
+            }
+            current.copy(tabSecuritySnapshots = updatedMap)
+        }
+    }
+
+    fun setSiteInfoSheetVisible(visible: Boolean) {
+        sessionState.update { it.copy(isSiteInfoSheetVisible = visible) }
+    }
+
+    fun setQrScannerVisible(visible: Boolean) {
+        sessionState.update { it.copy(isQrScannerVisible = visible) }
+    }
+
+    fun onQrCodeScanned(rawValue: String) {
+        val value = rawValue.trim()
+        sessionState.update { it.copy(isQrScannerVisible = false) }
+        if (value.isBlank()) return
+        navigateFocusedTab(value)
+        showBanner("Opened QR link")
+    }
+
+    fun openShareSheet(url: String, title: String) {
+        if (url.isBlank() || url.startsWith("zen://")) {
+            showBanner("Open a webpage to share or export")
+            return
+        }
+        sessionState.update { it.copy(shareSheetUrl = url, shareSheetTitle = title) }
+    }
+
+    fun closeShareSheet() {
+        sessionState.update { it.copy(shareSheetUrl = null, shareSheetTitle = null) }
+    }
+
+    fun requestReadAloud() {
+        val tabId = uiState.value.focusedTab?.id ?: return
+        com.example.gecko.ZenGeckoManager.requestArticleTextForTts(tabId)
+    }
+
+    fun onArticleTextForTts(title: String, text: String) {
+        if (text.isBlank()) return
+        sessionState.update { it.copy(ttsPendingArticle = title to text) }
+    }
+
+    fun consumePendingTtsArticle() {
+        sessionState.update { it.copy(ttsPendingArticle = null) }
+    }
+
+    fun setTtsSpeaking(speaking: Boolean) {
+        sessionState.update { it.copy(ttsIsSpeaking = speaking) }
+    }
+
+    fun addGeneratedPassword(domain: String, url: String, username: String, password: String) {
+        viewModelScope.launch {
+            repository.insertPassword(
+                PasswordEntity(
+                    domain = domain.trim().lowercase(),
+                    url = url.trim().ifBlank { "https://${domain.trim().lowercase()}" },
+                    username = username.trim(),
+                    password = password
+                )
+            )
+            showBanner("Saved password for ${domain.trim()}")
+        }
+    }
+
+    fun exportPasswordsCsv(): String =
+        com.example.privacy.ZenPasswordGenerator.exportPasswordsAsCsv(uiState.value.savedPasswords)
+
+    fun buildProfileBackupJson(): String {
+        val s = uiState.value
+        return com.example.data.ZenProfileBackupManager.encodeToJson(
+            com.example.data.ZenProfileBackup(
+                workspaces = s.workspaces,
+                tabs = s.allTabs,
+                shortcuts = s.homeShortcuts,
+                customSearchEngines = s.customSearchEngines,
+                passwords = s.savedPasswords,
+                sitePermissions = s.sitePermissions,
+                sitePreferences = s.sitePreferences,
+                history = s.historyEntries,
+                readingTheme = s.sidebarConfig.readingTheme.id,
+                readingFontSizeSp = s.sidebarConfig.readingFontSizeSp,
+                readingFont = s.sidebarConfig.readingFont.id,
+                forceDarkWebpages = s.sidebarConfig.forceDarkWebpages,
+                pageZoomPercent = s.sidebarConfig.pageZoomPercent,
+                autoUnloadMinutes = s.sidebarConfig.autoUnloadMinutes
+            )
+        )
+    }
+
+    fun restoreProfileBackupJson(rawJson: String, onDone: (Boolean, String) -> Unit) {
+        val backup = com.example.data.ZenProfileBackupManager.decodeFromJson(rawJson)
+        if (backup == null) {
+            onDone(false, "Invalid Zen backup JSON file")
+            return
+        }
+        viewModelScope.launch {
+            backup.workspaces.forEach { repository.insertWorkspace(it) }
+            backup.tabs.forEach { repository.insertTab(it) }
+            backup.shortcuts.forEach { repository.insertHomeShortcut(it) }
+            backup.customSearchEngines.forEach { repository.insertCustomSearchEngine(it) }
+            backup.passwords.forEach { repository.insertPassword(it) }
+            backup.sitePermissions.forEach {
+                repository.saveSitePermission(it.domain, it.permissionType, it.decision)
+            }
+            backup.sitePreferences.forEach { repository.saveSitePreference(it) }
+            backup.history.forEach { repository.insertHistoryEntry(it) }
+            updateSidebarConfig { cfg ->
+                cfg.copy(
+                    readingTheme = com.example.data.ReadingTheme.fromId(backup.readingTheme),
+                    readingFontSizeSp = backup.readingFontSizeSp.coerceIn(14, 28),
+                    readingFont = com.example.data.ReadingFont.fromId(backup.readingFont),
+                    forceDarkWebpages = backup.forceDarkWebpages,
+                    pageZoomPercent = backup.pageZoomPercent.coerceIn(50, 200),
+                    autoUnloadMinutes = backup.autoUnloadMinutes.coerceAtLeast(0)
+                )
+            }
+            val msg = "Restored ${backup.tabs.size} tabs, ${backup.workspaces.size} spaces & ${backup.passwords.size} passwords"
+            showBanner(msg)
+            onDone(true, msg)
+        }
+    }
+
+    suspend fun runAutoUnloadSweepIfNeeded() {
+        val state = uiState.value
+        val minutes = state.sidebarConfig.autoUnloadMinutes
+        if (minutes <= 0) return
+        val cutoff = System.currentTimeMillis() - (minutes * 60_000L)
+        val activeId = state.activeTabId
+        val secondaryId = state.secondarySplitTabId
+        val staleTabs = state.allTabs.filter { tab ->
+            !tab.isUnloaded &&
+                !tab.isPinned &&
+                !tab.isEssential &&
+                tab.id != activeId &&
+                tab.id != secondaryId &&
+                tab.url != "zen://home" &&
+                tab.lastAccessed < cutoff
+        }
+        staleTabs.forEach { tab ->
+            com.example.gecko.ZenGeckoManager.removeSession(tab.id)
+            repository.updateTab(tab.copy(isUnloaded = true))
+        }
+    }
 
     private var searchSuggestionJob: Job? = null
 
     fun clearSearchSuggestions() {
         searchSuggestionJob?.cancel()
         sessionState.update { it.copy(searchSuggestions = emptyList()) }
+    }
+
+    fun evaluateQuickCalculator(raw: String): String? {
+        val expr = raw.trim()
+        if (expr.length < 3 || expr.length > 64) return null
+        if (!expr.any { it == '+' || it == '-' || it == '*' || it == '/' || it == '%' }) return null
+        if (!expr.all { it in '0'..'9' || it in "+-*/().% \t" }) return null
+        return runCatching {
+            val s = expr.replace(" ", "")
+            var pos = 0
+            fun peek(): Char = if (pos < s.length) s[pos] else '\u0000'
+            fun parseExpr(): Double {
+                var parseTermFn: (() -> Double)? = null
+                fun parseFactor(): Double {
+                    if (peek() == '+') { pos++; return parseFactor() }
+                    if (peek() == '-') { pos++; return -parseFactor() }
+                    if (peek() == '(') {
+                        pos++
+                        val v = parseExpr()
+                        if (peek() != ')') throw IllegalArgumentException("Missing )")
+                        pos++
+                        return v
+                    }
+                    val start = pos
+                    while (peek() in '0'..'9' || peek() == '.') pos++
+                    if (start == pos) throw IllegalArgumentException("Unexpected char")
+                    return s.substring(start, pos).toDouble()
+                }
+                fun parseTerm(): Double {
+                    var x = parseFactor()
+                    while (true) {
+                        when (peek()) {
+                            '*' -> { pos++; x *= parseFactor() }
+                            '/' -> { pos++; val d = parseFactor(); if (d == 0.0) throw ArithmeticException("/0"); x /= d }
+                            '%' -> { pos++; val d = parseFactor(); if (d == 0.0) throw ArithmeticException("%0"); x %= d }
+                            else -> return x
+                        }
+                    }
+                }
+                parseTermFn = ::parseTerm
+                var x = parseTermFn!!()
+                while (true) {
+                    when (peek()) {
+                        '+' -> { pos++; x += parseTermFn!!() }
+                        '-' -> { pos++; x -= parseTermFn!!() }
+                        else -> return x
+                    }
+                }
+            }
+            val result = parseExpr()
+            if (pos != s.length || result.isNaN() || result.isInfinite()) return null
+            if (result == result.toLong().toDouble()) {
+                result.toLong().toString()
+            } else {
+                String.format(java.util.Locale.US, "%.6f", result).trimEnd('0').trimEnd('.')
+            }
+        }.getOrNull()
     }
 
     fun fetchSearchSuggestions(rawQuery: String) {
@@ -3483,6 +4453,36 @@ class ZenBrowserViewModel(
         searchSuggestionJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val state = uiState.value
             val localResults = mutableListOf<com.example.data.SearchSuggestionItem>()
+
+            evaluateQuickCalculator(query)?.let { calcResult ->
+                localResults.add(
+                    com.example.data.SearchSuggestionItem(
+                        title = "= $calcResult",
+                        subtitle = "Calculator · $query",
+                        target = calcResult,
+                        type = com.example.data.SuggestionType.CALCULATOR
+                    )
+                )
+            }
+
+            val openTabMatches = state.allTabs
+                .filter {
+                    it.id != state.focusedTab?.id &&
+                        it.url != "zen://home" &&
+                        (it.title.contains(query, ignoreCase = true) || it.url.contains(query, ignoreCase = true))
+                }
+                .take(2)
+                .map { tab ->
+                    val wsName = state.workspaces.find { it.id == tab.workspaceId }?.name ?: "Open Tab"
+                    com.example.data.SearchSuggestionItem(
+                        title = tab.title.ifBlank { tab.url },
+                        subtitle = "Switch to Tab · $wsName",
+                        target = tab.url,
+                        type = com.example.data.SuggestionType.OPEN_TAB,
+                        tabId = tab.id
+                    )
+                }
+            localResults.addAll(openTabMatches)
 
             val bookmarkMatches = state.allTabs
                 .filter { it.isBookmarked && (it.title.contains(query, ignoreCase = true) || it.url.contains(query, ignoreCase = true)) }
@@ -3511,15 +4511,13 @@ class ZenBrowserViewModel(
                 }
             localResults.addAll(historyMatches)
 
-            localResults.add(
-                0,
-                com.example.data.SearchSuggestionItem(
-                    title = query,
-                    subtitle = "Search ${state.activeSearchEngineLabel}",
-                    target = query,
-                    type = com.example.data.SuggestionType.SEARCH_QUERY
-                )
+            val queryItem = com.example.data.SearchSuggestionItem(
+                title = query,
+                subtitle = "Search ${state.activeSearchEngineLabel}",
+                target = query,
+                type = com.example.data.SuggestionType.SEARCH_QUERY
             )
+            localResults.add(0, queryItem)
 
             sessionState.update { it.copy(searchSuggestions = localResults) }
 
@@ -3566,7 +4564,7 @@ class ZenBrowserViewModel(
                         )
                     }
 
-                    val combined = (localResults.take(1) + bookmarkMatches + historyMatches + webQueryItems).distinctBy { it.title.lowercase() }
+                    val combined = (localResults + webQueryItems).distinctBy { "${it.type}_${it.title.lowercase()}" }
                     sessionState.update { it.copy(searchSuggestions = combined) }
                 }
             } catch (e: Exception) {

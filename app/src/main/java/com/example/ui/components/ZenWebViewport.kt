@@ -304,6 +304,12 @@ class ZenWebViewController {
     }
 
     fun launchTranslatorPanel() {
+        val gs = geckoSession
+        val tabId = activeTabId
+        if (gs != null && !tabId.isNullOrBlank()) {
+            com.example.gecko.ZenGeckoManager.translateTabToEnglish(tabId)
+            return
+        }
         webView?.evaluateJavascript(
             """
             (function() {
@@ -338,13 +344,18 @@ class ZenWebViewController {
         if (gs != null) {
             when (extension.id) {
                 "ff_zen_translator" -> {
-                    gs.loadUri("javascript:(function(){ window.location.href = 'https://translate.google.com/translate?sl=auto&tl=en&u=' + encodeURIComponent(window.location.href); })();")
+                    val tabId = activeTabId
+                    if (!tabId.isNullOrBlank()) {
+                        com.example.gecko.ZenGeckoManager.translateTabToEnglish(tabId)
+                    }
                 }
                 "ff_ublock_origin" -> {
-                    gs.loadUri("javascript:(function(){ if(typeof window.__zenStartUblockElementPicker==='function') window.__zenStartUblockElementPicker(); })();")
+                    com.example.gecko.ZenGeckoManager.executeScriptOnActivePage(
+                        "if(typeof window.__zenStartUblockElementPicker==='function') window.__zenStartUblockElementPicker();"
+                    )
                 }
                 else -> if (extension.jsPayload.isNotBlank()) {
-                    gs.loadUri("javascript:(function(){ try { ${extension.jsPayload} } catch(e){} })();")
+                    com.example.gecko.ZenGeckoManager.executeScriptOnActivePage(extension.jsPayload)
                 }
             }
             return
@@ -840,7 +851,11 @@ fun ZenWebPaneView(
     onGetTabHistoryEntries: (String) -> List<com.example.data.HistoryNavEntry> = { emptyList() },
     onOpenSidebar: () -> Unit = {},
     onSavePassword: (PasswordEntity) -> Unit = {},
+    onPendingPasswordAttempt: (tabId: String, domain: String, url: String, username: String, password: String) -> Unit = { _, _, _, _, _ -> },
+    onSavePasswordCandidate: (tabId: String, domain: String, url: String, username: String, password: String) -> Unit = { _, _, _, _, _ -> },
     onStartAdmDownloadRequest: (com.example.downloads.AdmDownloadSubmission) -> Unit = {},
+    onSecurityChanged: (tabId: String, snapshot: com.example.gecko.TabSecuritySnapshot) -> Unit = { _, _ -> },
+    onArticleTextForTts: (title: String, text: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (tab.url.startsWith("zen://search")) {
@@ -1031,7 +1046,8 @@ fun ZenWebPaneView(
     var longPressedLinkUrl by remember(tab.id) { mutableStateOf<String?>(null) }
     var detectedLanguageCode by remember(tab.id, tab.url) { mutableStateOf<String?>(null) }
     var showTranslateBanner by remember(tab.id, tab.url) { mutableStateOf(false) }
-    var detectedSavePassword by remember(tab.id, tab.url) { mutableStateOf<com.example.data.PasswordEntity?>(null) }
+    var isTranslatingPage by remember(tab.id, tab.url) { mutableStateOf(false) }
+    var isPageTranslated by remember(tab.id, tab.url) { mutableStateOf(false) }
     var detectedAutofillPassword by remember(tab.id, tab.url) { mutableStateOf<com.example.data.PasswordEntity?>(null) }
     var showAutofillPrompt by remember(tab.id, tab.url) { mutableStateOf(false) }
     val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -1333,12 +1349,12 @@ fun ZenWebPaneView(
                             val realHost = try { android.net.Uri.parse(webViewSelf.url ?: "").host?.lowercase() } catch (e: Exception) { null }
                             if (realHost.isNullOrBlank() || !domain.equals(realHost, ignoreCase = true)) return@post
                             if (domain.isNotBlank() && pass.isNotBlank()) {
-                                detectedSavePassword = PasswordEntity(
-                                    id = "pwd_${java.util.UUID.randomUUID().toString().take(8)}",
-                                    domain = domain,
-                                    url = pageUrl.ifBlank { tab.url },
-                                    username = user,
-                                    password = pass
+                                onPendingPasswordAttempt(
+                                    tab.id,
+                                    domain,
+                                    pageUrl.ifBlank { tab.url },
+                                    user,
+                                    pass
                                 )
                             }
                         }
@@ -1782,6 +1798,40 @@ fun ZenWebPaneView(
                 onOpenInNewTab = onOpenInNewTab,
                 onOpenSidebar = currentOnOpenSidebar,
                 onInstallExtensionFromAmo = onInstallExtensionFromAmo,
+                onLanguageDetected = { lang, _ ->
+                    if (lang.isNotBlank() && lang != "en" && !isPageTranslated) {
+                        detectedLanguageCode = lang
+                        showTranslateBanner = true
+                    }
+                },
+                onTranslationStatusChanged = { _, translated ->
+                    isTranslatingPage = false
+                    isPageTranslated = translated
+                    if (translated && detectedLanguageCode == null) {
+                        detectedLanguageCode = "auto"
+                    }
+                    if (translated) {
+                        showTranslateBanner = true
+                    }
+                },
+                onPendingPasswordAttempt = { domain, url, username, password ->
+                    onPendingPasswordAttempt(tab.id, domain, url, username, password)
+                },
+                onSavePasswordCandidate = { domain, url, username, password ->
+                    onSavePasswordCandidate(tab.id, domain, url, username, password)
+                },
+                onPasswordFieldDetected = { domain, _ ->
+                    val matchingPassword = currentUiState.savedPasswords.firstOrNull { saved ->
+                        val d = saved.domain.lowercase()
+                        domain == d || domain.endsWith(".$d") || d.endsWith(".$domain")
+                    }
+                    if (matchingPassword != null) {
+                        detectedAutofillPassword = matchingPassword
+                        showAutofillPrompt = true
+                    }
+                },
+                onSecurityChanged = { snapshot -> onSecurityChanged(tab.id, snapshot) },
+                onArticleTextForTts = onArticleTextForTts,
                 modifier = Modifier.fillMaxSize()
             )
             if (false) {
@@ -2401,312 +2451,261 @@ fun ZenWebPaneView(
             )
         }
 
-        // Webpage Language Detection & Translation Menu (styled identically to the Side Panel with blur & transparency)
-        if (showTranslateBanner && detectedLanguageCode != null) {
-            val sidebarCfg = uiState.sidebarConfig
-            val isLiquidGlass = sidebarCfg.liquidGlassEnabled
-            val panelAlpha = if (isLiquidGlass) {
-                (sidebarCfg.sidebarOpacity * 0.85f).coerceIn(0.20f, 0.95f)
-            } else {
-                sidebarCfg.sidebarOpacity.coerceIn(0.40f, 1f)
-            }
-            val bannerShape = RoundedCornerShape(16.dp)
-            val bannerBorderBrush = if (isLiquidGlass) {
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.40f),
-                        Color(0xFF1E1E24).copy(alpha = panelAlpha),
-                        Color.White.copy(alpha = 0.16f)
-                    )
-                )
-            } else {
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF3F3F46), Color(0xFF27272A))
-                )
-            }
-
-            Box(
+        // Stacked top viewport banners (Translation prompt, Save Password prompt, Autofill prompt)
+        if (!uiState.isInPictureInPictureMode && !uiState.isSidebarOpen) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .align(Alignment.TopCenter)
-                    .testTag("zen_translate_banner")
+                    .align(Alignment.TopCenter),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = bannerShape,
-                    color = Color(0xFF0F0F14).copy(alpha = panelAlpha),
-                    border = BorderStroke(1.2.dp, bannerBorderBrush),
-                    shadowElevation = 16.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(bannerShape)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF34D399).copy(alpha = 0.18f),
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Translate,
-                                    contentDescription = "Translate",
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Page is in ${getLanguageDisplayName(detectedLanguageCode)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFF4F4F6)
-                            )
-                            Text(
-                                text = "Translate this webpage to English?",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFA1A1AA)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                controller.launchTranslatorPanel()
-                                showTranslateBanner = false
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isLiquidGlass) Color.White.copy(alpha = 0.20f) else Color(0xFF27272A),
-                                contentColor = Color(0xFF34D399)
-                            ),
-                            border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.40f)),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("translate_page_action_button")
-                        ) {
-                            Text(
-                                text = "Translate",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        IconButton(
-                            onClick = { showTranslateBanner = false },
-                            modifier = Modifier.size(28.dp).testTag("translate_dismiss_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dismiss",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                if (showTranslateBanner && detectedLanguageCode != null) {
+                    val sidebarCfg = uiState.sidebarConfig
+                    val isLiquidGlass = sidebarCfg.liquidGlassEnabled
+                    val panelAlpha = if (isLiquidGlass) {
+                        (sidebarCfg.sidebarOpacity * 0.85f).coerceIn(0.20f, 0.95f)
+                    } else {
+                        sidebarCfg.sidebarOpacity.coerceIn(0.40f, 1f)
                     }
-                }
-            }
-        }
+                    val bannerShape = RoundedCornerShape(16.dp)
+                    val bannerBorderBrush = if (isLiquidGlass) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.40f),
+                                Color(0xFF1E1E24).copy(alpha = panelAlpha),
+                                Color.White.copy(alpha = 0.16f)
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF3F3F46), Color(0xFF27272A))
+                        )
+                    }
+                    val langDisplay = com.example.gecko.ZenPageTranslator.getLanguageDisplayName(detectedLanguageCode)
 
-        // Save Password Prompt Banner
-        detectedSavePassword?.let { pwd ->
-            val bannerShape = RoundedCornerShape(16.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .align(Alignment.TopCenter)
-                    .testTag("zen_save_password_banner")
-            ) {
-                Surface(
-                    shape = bannerShape,
-                    color = Color(0xFF0F0F14).copy(alpha = 0.95f),
-                    border = BorderStroke(1.2.dp, Color(0xFF60A5FA).copy(alpha = 0.6f)),
-                    shadowElevation = 16.dp,
-                    modifier = Modifier.fillMaxWidth().clip(bannerShape)
-                ) {
-                    Row(
+                    Surface(
+                        shape = bannerShape,
+                        color = Color(0xFF0F0F14).copy(alpha = panelAlpha),
+                        border = BorderStroke(1.2.dp, bannerBorderBrush),
+                        shadowElevation = 16.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(bannerShape)
+                            .testTag("zen_translate_banner")
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF60A5FA).copy(alpha = 0.18f),
-                            modifier = Modifier.size(32.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Save Password",
-                                    tint = Color(0xFF60A5FA),
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF34D399).copy(alpha = 0.18f),
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = "Translate",
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Save Password for ${pwd.domain}?",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFF4F4F6)
-                            )
-                            if (pwd.username.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Account: ${pwd.username}",
+                                    text = when {
+                                        isTranslatingPage -> "Translating from $langDisplay..."
+                                        isPageTranslated -> "Translated to English"
+                                        else -> "Page is in $langDisplay"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF4F4F6)
+                                )
+                                Text(
+                                    text = when {
+                                        isTranslatingPage -> "Converting page words into English"
+                                        isPageTranslated -> "Converted $langDisplay words to English"
+                                        else -> "Translate this webpage to English?"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFA1A1AA)
                                 )
                             }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                onSavePassword(pwd)
-                                detectedSavePassword = null
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF2563EB),
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("save_password_confirm_button")
-                        ) {
-                            Text(
-                                text = "Save",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        IconButton(
-                            onClick = { detectedSavePassword = null },
-                            modifier = Modifier.size(28.dp).testTag("save_password_dismiss_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dismiss",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Autofill Password Suggestion Banner
-        if (showAutofillPrompt && detectedAutofillPassword != null && detectedSavePassword == null) {
-            val pwd = detectedAutofillPassword!!
-            val bannerShape = RoundedCornerShape(16.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .align(Alignment.TopCenter)
-                    .testTag("zen_autofill_password_banner")
-            ) {
-                Surface(
-                    shape = bannerShape,
-                    color = Color(0xFF0F0F14).copy(alpha = 0.95f),
-                    border = BorderStroke(1.2.dp, Color(0xFF34D399).copy(alpha = 0.6f)),
-                    shadowElevation = 16.dp,
-                    modifier = Modifier.fillMaxWidth().clip(bannerShape)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF34D399).copy(alpha = 0.18f),
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            if (isPageTranslated) {
+                                Button(
+                                    onClick = {
+                                        com.example.gecko.ZenGeckoManager.restoreOriginalTabLanguage(tab.id)
+                                        isPageTranslated = false
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF27272A),
+                                        contentColor = Color(0xFFF4F4F6)
+                                    ),
+                                    border = BorderStroke(1.dp, Color(0xFF3F3F46)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("restore_original_language_button")
+                                ) {
+                                    Text(
+                                        text = "Original",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    enabled = !isTranslatingPage,
+                                    onClick = {
+                                        isTranslatingPage = true
+                                        if (controller.geckoSession != null) {
+                                            com.example.gecko.ZenGeckoManager.translateTabToEnglish(tab.id, "en")
+                                        } else {
+                                            controller.launchTranslatorPanel()
+                                            showTranslateBanner = false
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isLiquidGlass) Color.White.copy(alpha = 0.20f) else Color(0xFF27272A),
+                                        contentColor = Color(0xFF34D399)
+                                    ),
+                                    border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.40f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("translate_page_action_button")
+                                ) {
+                                    Text(
+                                        text = if (isTranslatingPage) "..." else "Translate",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { showTranslateBanner = false },
+                                modifier = Modifier.size(28.dp).testTag("translate_dismiss_button")
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Autofill Login",
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Autofill login for ${pwd.domain}?",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFF4F4F6)
-                            )
-                            Text(
-                                text = if (pwd.username.isNotBlank()) "User: ${pwd.username}" else "Saved password available",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFA1A1AA)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val cleanPass = org.json.JSONObject.quote(pwd.password)
-                                val cleanUser = org.json.JSONObject.quote(pwd.username)
-                                webView.evaluateJavascript(
-                                    """
-                                    (function() {
-                                        var passInput = document.querySelector('input[type="password"]');
-                                        if (passInput) {
-                                            passInput.value = $cleanPass;
-                                            passInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                            passInput.dispatchEvent(new Event('change', { bubbles: true }));
-                                            var form = passInput.form || document;
-                                            var userInput = form.querySelector('input[type="text"], input[type="email"], input[name*="user"], input[name*="login"]');
-                                            if (userInput) {
-                                                userInput.value = $cleanUser;
-                                                userInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                                userInput.dispatchEvent(new Event('change', { bubbles: true }));
-                                            }
-                                        }
-                                    })();
-                                    """.trimIndent(),
-                                    null
+                    }
+                }
+
+                if (showAutofillPrompt && detectedAutofillPassword != null && currentUiState.pendingSavePasswordPrompt == null) {
+                    val pwd = detectedAutofillPassword!!
+                    val bannerShape = RoundedCornerShape(16.dp)
+                    Surface(
+                        shape = bannerShape,
+                        color = Color(0xFF0F0F14).copy(alpha = 0.95f),
+                        border = BorderStroke(1.2.dp, Color(0xFF34D399).copy(alpha = 0.6f)),
+                        shadowElevation = 16.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(bannerShape)
+                            .testTag("zen_autofill_password_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF34D399).copy(alpha = 0.18f),
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Autofill Login",
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Autofill login for ${pwd.domain}?",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF4F4F6)
                                 )
-                                showAutofillPrompt = false
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF059669),
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("autofill_confirm_button")
-                        ) {
-                            Text(
-                                text = "Autofill",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        IconButton(
-                            onClick = { showAutofillPrompt = false },
-                            modifier = Modifier.size(28.dp).testTag("autofill_dismiss_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dismiss",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(16.dp)
-                            )
+                                Text(
+                                    text = if (pwd.username.isNotBlank()) "User: ${pwd.username}" else "Saved password available",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFA1A1AA)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    if (controller.geckoSession != null) {
+                                        com.example.gecko.ZenGeckoManager.autofillCredentialsOnTab(tab.id, pwd.username, pwd.password)
+                                    } else {
+                                        val cleanPass = org.json.JSONObject.quote(pwd.password)
+                                        val cleanUser = org.json.JSONObject.quote(pwd.username)
+                                        webView.evaluateJavascript(
+                                            """
+                                            (function() {
+                                                var passInput = document.querySelector('input[type="password"]');
+                                                if (passInput) {
+                                                    passInput.value = $cleanPass;
+                                                    passInput.dispatchEvent(new Event('input', { bubbles: true }));
+                                                    passInput.dispatchEvent(new Event('change', { bubbles: true }));
+                                                    var form = passInput.form || document;
+                                                    var userInput = form.querySelector('input[type="text"], input[type="email"], input[name*="user"], input[name*="login"]');
+                                                    if (userInput) {
+                                                        userInput.value = $cleanUser;
+                                                        userInput.dispatchEvent(new Event('input', { bubbles: true }));
+                                                        userInput.dispatchEvent(new Event('change', { bubbles: true }));
+                                                    }
+                                                }
+                                            })();
+                                            """.trimIndent(),
+                                            null
+                                        )
+                                    }
+                                    showAutofillPrompt = false
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF059669),
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("autofill_confirm_button")
+                            ) {
+                                Text(
+                                    text = "Autofill",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = { showAutofillPrompt = false },
+                                modifier = Modifier.size(28.dp).testTag("autofill_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2930,31 +2929,6 @@ fun ZenWebPaneView(
         }
     }
 }
-}
-
-private fun getLanguageDisplayName(code: String?): String {
-    return when (code?.lowercase()?.take(2)) {
-        "es" -> "Spanish"
-        "fr" -> "French"
-        "de" -> "German"
-        "it" -> "Italian"
-        "pt" -> "Portuguese"
-        "ja" -> "Japanese"
-        "zh" -> "Chinese"
-        "ko" -> "Korean"
-        "ru" -> "Russian"
-        "ar" -> "Arabic"
-        "hi" -> "Hindi"
-        "nl" -> "Dutch"
-        "tr" -> "Turkish"
-        "pl" -> "Polish"
-        "sv" -> "Swedish"
-        "uk" -> "Ukrainian"
-        "vi" -> "Vietnamese"
-        "th" -> "Thai"
-        "id" -> "Indonesian"
-        else -> code?.uppercase() ?: "another language"
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)

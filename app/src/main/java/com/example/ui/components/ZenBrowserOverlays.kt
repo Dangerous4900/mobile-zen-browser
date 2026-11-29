@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -148,6 +149,7 @@ fun ZenTabOverview(
 fun ZenContextMenu(
     info: com.example.gecko.ZenContextInfo,
     onOpenInNewTab: (String) -> Unit,
+    onOpenAtAGlance: (String) -> Unit = {},
     onDownload: (String) -> Unit,
     onShare: (String) -> Unit,
     onCopy: (String) -> Unit,
@@ -166,31 +168,39 @@ fun ZenContextMenu(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 @Composable
-                fun item(label: String, onClick: () -> Unit) {
+                fun item(label: String, testTag: String? = null, onClick: () -> Unit) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (testTag != null) Modifier.testTag(testTag) else Modifier
+                            )
                             .clickable { onClick(); onDismiss() }
                             .padding(horizontal = 18.dp, vertical = 13.dp)
                     )
                 }
                 info.linkUrl?.let { link ->
-                    item("Open link in new tab") { onOpenInNewTab(link) }
-                    item("Copy link") { onCopy(link) }
-                    item("Share link") { onShare(link) }
+                    item("Open link in new tab", "context_menu_open_new_tab") { onOpenInNewTab(link) }
+                    item("Open At a Glance", "context_menu_at_a_glance") { onOpenAtAGlance(link) }
+                    item("Copy link", "context_menu_copy_link") { onCopy(link) }
+                    item("Share link", "context_menu_share_link") { onShare(link) }
                 }
                 info.imageUrl?.let { img ->
-                    item("Download image") { onDownload(img) }
-                    item("Share image") { onShare(img) }
-                    item("Open image in new tab") { onOpenInNewTab(img) }
-                    item("Copy image link") { onCopy(img) }
+                    if (info.linkUrl == null) {
+                        item("Open At a Glance", "context_menu_image_at_a_glance") { onOpenAtAGlance(img) }
+                    }
+                    item("Download image", "context_menu_download_image") { onDownload(img) }
+                    item("Share image", "context_menu_share_image") { onShare(img) }
+                    item("Open image in new tab", "context_menu_open_image_new_tab") { onOpenInNewTab(img) }
+                    item("Copy image link", "context_menu_copy_image_link") { onCopy(img) }
                 }
                 info.mediaUrl?.let { media ->
-                    item("Download media") { onDownload(media) }
-                    item("Copy media link") { onCopy(media) }
+                    item("Open At a Glance", "context_menu_media_at_a_glance") { onOpenAtAGlance(media) }
+                    item("Download media", "context_menu_download_media") { onDownload(media) }
+                    item("Copy media link", "context_menu_copy_media_link") { onCopy(media) }
                 }
             }
         }

@@ -41,6 +41,9 @@ googleServices = "4.5.0"
 credentials = "1.5.0"
 googleid = "1.1.1"
 biometric = "1.2.0-alpha05"
+shizuku = "13.1.5"
+fragmentKtx = "1.8.6"
+zxingCore = "3.5.3"
 
 
 [libraries]
@@ -96,6 +99,10 @@ androidx-credentials = { group = "androidx.credentials", name = "credentials", v
 androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
+shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
+androidx-fragment-ktx = { group = "androidx.fragment", name = "fragment-ktx", version.ref = "fragmentKtx" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 
 [plugins]

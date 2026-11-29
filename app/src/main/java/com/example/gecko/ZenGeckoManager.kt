@@ -1,6 +1,11 @@
 package com.example.gecko
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -41,6 +46,13 @@ interface ZenGeckoCallback {
     fun onMediaStateChange(isActive: Boolean, isPlaying: Boolean, title: String, artwork: android.graphics.Bitmap? = null)
     fun onOpenNewTab(url: String)
     fun onInstallAmoExtension(url: String, title: String?) {}
+    fun onLanguageDetected(langCode: String, url: String) {}
+    fun onTranslationStatusChanged(url: String, isTranslated: Boolean) {}
+    fun onPendingPasswordAttempt(domain: String, url: String, username: String, password: String) {}
+    fun onSavePasswordCandidate(domain: String, url: String, username: String, password: String) {}
+    fun onPasswordFieldDetected(domain: String, url: String) {}
+    fun onSecurityChange(snapshot: TabSecuritySnapshot) {}
+    fun onArticleTextForTts(title: String, text: String) {}
 }
 
 object ZenGeckoManager {
@@ -172,7 +184,201 @@ object ZenGeckoManager {
     /** Set by MainActivity: opens the system file chooser for <input type=file> and reports the chosen uris. */
     @Volatile var filePicker: ((multiple: Boolean, mimeTypes: Array<String>, onResult: (List<android.net.Uri>) -> Unit) -> Unit)? = null
 
+    private val EXTRA_EXTENSION_MIME_MAP = mapOf(
+        "jpg" to "image/jpeg",
+        "jpeg" to "image/jpeg",
+        "png" to "image/png",
+        "gif" to "image/gif",
+        "webp" to "image/webp",
+        "heic" to "image/heic",
+        "heif" to "image/heif",
+        "svg" to "image/svg+xml",
+        "bmp" to "image/bmp",
+        "ico" to "image/x-icon",
+        "mp4" to "video/mp4",
+        "webm" to "video/webm",
+        "mkv" to "video/x-matroska",
+        "mov" to "video/quicktime",
+        "avi" to "video/x-msvideo",
+        "mp3" to "audio/mpeg",
+        "wav" to "audio/wav",
+        "ogg" to "audio/ogg",
+        "flac" to "audio/flac",
+        "m4a" to "audio/mp4",
+        "pdf" to "application/pdf",
+        "txt" to "text/plain",
+        "csv" to "text/csv",
+        "json" to "application/json",
+        "xml" to "application/xml",
+        "html" to "text/html",
+        "htm" to "text/html",
+        "md" to "text/markdown",
+        "zip" to "application/zip",
+        "rar" to "application/vnd.rar",
+        "7z" to "application/x-7z-compressed",
+        "tar" to "application/x-tar",
+        "gz" to "application/gzip",
+        "doc" to "application/msword",
+        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" to "application/vnd.ms-excel",
+        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" to "application/vnd.ms-powerpoint",
+        "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "apk" to "application/vnd.android.package-archive"
+    )
+
+    fun normalizeAcceptMimeTypes(rawTypes: Array<String>?): Array<String> {
+        if (rawTypes == null || rawTypes.isEmpty()) return arrayOf("*/*")
+        val mimeMap = runCatching { android.webkit.MimeTypeMap.getSingleton() }.getOrNull()
+        val resolved = linkedSetOf<String>()
+        rawTypes
+            .flatMap { it.split(',') }
+            .map { it.trim().substringBefore(';').trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .forEach { token ->
+                when {
+                    token == "*" || token == "*/*" -> return arrayOf("*/*")
+                    token.startsWith(".") -> {
+                        val ext = token.removePrefix(".")
+                        val mapped = mimeMap?.getMimeTypeFromExtension(ext)?.lowercase()
+                            ?: EXTRA_EXTENSION_MIME_MAP[ext]
+                        if (mapped != null && mapped.contains('/')) {
+                            resolved.add(mapped)
+                        } else {
+                            // Unknown extension: do not lock out files in Android DocumentsUI
+                            return arrayOf("*/*")
+                        }
+                    }
+                    token.contains('/') && !token.startsWith("/") && !token.endsWith("/") -> {
+                        resolved.add(token)
+                    }
+                }
+            }
+        return if (resolved.isEmpty()) arrayOf("*/*") else resolved.toTypedArray()
+    }
+
+    fun stageContentUriToFile(context: Context, uri: android.net.Uri): android.net.Uri? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return null
+            val f = java.io.File(path)
+            return if (f.exists() && f.canRead()) uri else null
+        }
+        val resolver = context.contentResolver
+        val rawDisplayName = runCatching {
+            resolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else null
+            }
+        }.getOrNull()
+
+        val guessedExt = runCatching {
+            val mime = resolver.getType(uri)
+            if (!mime.isNullOrBlank()) {
+                android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                    ?: EXTRA_EXTENSION_MIME_MAP.entries.firstOrNull { it.value.equals(mime, true) }?.key
+            } else null
+        }.getOrNull()
+
+        val rawSegment = uri.lastPathSegment?.substringAfterLast('/')
+        val baseName = (rawDisplayName?.takeIf { it.isNotBlank() }
+            ?: rawSegment?.takeIf { it.isNotBlank() }
+            ?: "upload_${System.currentTimeMillis()}")
+            .replace(Regex("""[/\\:*?"<>|\u0000-\u001F]"""), "_")
+            .trim('.')
+            .ifBlank { "upload_${System.currentTimeMillis()}" }
+
+        val finalFileName = if (!baseName.contains('.') && !guessedExt.isNullOrBlank()) {
+            "$baseName.$guessedExt"
+        } else {
+            baseName
+        }
+
+        val uploadBatchDir = java.io.File(
+            java.io.File(context.cacheDir, "gecko_uploads"),
+            java.util.UUID.randomUUID().toString().take(8)
+        ).apply { mkdirs() }
+        val destFile = java.io.File(uploadBatchDir, finalFileName)
+
+        return try {
+            val copied = resolver.openInputStream(uri)?.use { input ->
+                java.io.FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+                true
+            } ?: false
+            if (copied && destFile.exists()) {
+                android.net.Uri.fromFile(destFile)
+            } else {
+                destFile.delete()
+                null
+            }
+        } catch (_: Throwable) {
+            runCatching { destFile.delete() }
+            null
+        }
+    }
+
+    fun cleanupStaleUploadCache(context: Context, maxAgeMs: Long = 24L * 60L * 60L * 1000L) {
+        val dir = java.io.File(context.cacheDir, "gecko_uploads")
+        if (!dir.exists()) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        dir.listFiles()?.forEach { child ->
+            if (child.lastModified() < cutoff) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun handleFilePrompt(
+        prompt: GeckoSession.PromptDelegate.FilePrompt
+    ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+        val ctx = appContext
+        val picker = filePicker
+        if (ctx == null || picker == null) return GeckoResult.fromValue(prompt.dismiss())
+        val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+        val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+        val types = normalizeAcceptMimeTypes(prompt.mimeTypes)
+        mainHandler.post {
+            try {
+                picker(multiple, types) { pickedUris ->
+                    if (pickedUris.isEmpty()) {
+                        result.complete(prompt.dismiss())
+                    } else {
+                        ioScope.launch {
+                            val resolvedUris = pickedUris.mapNotNull { uri ->
+                                stageContentUriToFile(ctx, uri)
+                                    ?: uri.takeIf { it.scheme.equals("file", ignoreCase = true) }
+                            }
+                            mainHandler.post {
+                                val response = runCatching {
+                                    when {
+                                        resolvedUris.isEmpty() -> prompt.dismiss()
+                                        multiple -> prompt.confirm(ctx, resolvedUris.toTypedArray())
+                                        else -> prompt.confirm(ctx, resolvedUris.first())
+                                    }
+                                }.getOrElse { prompt.dismiss() }
+                                result.complete(response)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                result.complete(prompt.dismiss())
+            }
+        }
+        return result
+    }
+
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val sessionPool = ConcurrentHashMap<String, GeckoSession>()
     private val aiPanelSessionPool = ConcurrentHashMap<String, GeckoSession>()
@@ -182,6 +388,7 @@ object ZenGeckoManager {
     private val tabAtTop = ConcurrentHashMap<String, Boolean>() // tabId -> scrollY <= threshold
     private val mutedTabs = ConcurrentHashMap<String, Boolean>() // tabId -> muted
     private val tabCallbacks = ConcurrentHashMap<String, ZenGeckoCallback>()
+    private val tabSecuritySnapshots = ConcurrentHashMap<String, TabSecuritySnapshot>()
     private val attachedViews = ConcurrentHashMap<String, org.mozilla.geckoview.GeckoView>()
     private val attachedAiViews = ConcurrentHashMap<String, org.mozilla.geckoview.GeckoView>()
     private val installedGeckoExtensions = ConcurrentHashMap<String, WebExtension>()
@@ -307,6 +514,43 @@ object ZenGeckoManager {
         )
     }
 
+    fun translateTabToEnglish(tabId: String, targetLang: String = "en") {
+        val msg = JSONObject()
+            .put("type", "translatePage")
+            .put("targetLang", targetLang)
+        sessionLoadedUrls[tabId]?.let { msg.put("targetUrl", it) }
+        sendPageUxMessage(msg)
+    }
+
+    fun restoreOriginalTabLanguage(tabId: String) {
+        val msg = JSONObject().put("type", "restoreOriginalPage")
+        sessionLoadedUrls[tabId]?.let { msg.put("targetUrl", it) }
+        sendPageUxMessage(msg)
+    }
+
+    fun autofillCredentialsOnTab(tabId: String, username: String, password: String) {
+        val msg = JSONObject()
+            .put("type", "autofillCredentials")
+            .put("username", username)
+            .put("password", password)
+        sessionLoadedUrls[tabId]?.let { msg.put("targetUrl", it) }
+        sendPageUxMessage(msg)
+    }
+
+    private fun findTabIdForSender(sender: WebExtension.MessageSender?, fallbackUrl: String? = null): String? {
+        val senderSession = sender?.session
+        if (senderSession != null) {
+            sessionPool.entries.firstOrNull { it.value === senderSession }?.key?.let { return it }
+        }
+        if (!fallbackUrl.isNullOrBlank()) {
+            val normalized = ZenScrollStore.normalizeUrl(fallbackUrl)
+            sessionLoadedUrls.entries.firstOrNull {
+                ZenScrollStore.normalizeUrl(it.value) == normalized
+            }?.key?.let { return it }
+        }
+        return null
+    }
+
     private fun handlePageUxNativeMessage(
         message: Any,
         sender: WebExtension.MessageSender? = null
@@ -381,6 +625,104 @@ object ZenGeckoManager {
                     val cb = matchedEntry?.key?.let { tabCallbacks[it] } ?: tabCallbacks.values.firstOrNull()
                     if (cb != null) {
                         mainHandler.post { cb.onInstallAmoExtension(extUrl, extTitle) }
+                    }
+                }
+            }
+            "pageLanguageDetected" -> {
+                if (isAiPanelSession(sender?.session)) return null
+                val langCode = obj.optString("langCode").trim().lowercase()
+                val pageUrl = obj.optString("url").trim()
+                val tid = findTabIdForSender(sender, pageUrl)
+                if (langCode.isNotBlank() && langCode != "en" && tid != null) {
+                    mainHandler.post {
+                        tabCallbacks[tid]?.onLanguageDetected(langCode, pageUrl)
+                    }
+                }
+            }
+            "translationStatus" -> {
+                val pageUrl = obj.optString("url").trim()
+                val isTranslated = obj.optBoolean("isTranslated", false)
+                val tid = findTabIdForSender(sender, pageUrl)
+                if (tid != null) {
+                    mainHandler.post {
+                        tabCallbacks[tid]?.onTranslationStatusChanged(pageUrl, isTranslated)
+                    }
+                }
+            }
+            "translateBatch" -> {
+                val arr = obj.optJSONArray("texts") ?: return GeckoResult.fromValue(JSONObject().put("translations", JSONArray()))
+                val targetLang = obj.optString("targetLang", "en").ifBlank { "en" }
+                val inputs = buildList {
+                    for (i in 0 until arr.length()) {
+                        add(arr.optString(i, ""))
+                    }
+                }
+                val result = GeckoResult<Any>()
+                ioScope.launch {
+                    val translated = ZenPageTranslator.translateBatchToEnglish(inputs, targetLang)
+                    val outArray = JSONArray()
+                    translated.forEach { outArray.put(it) }
+                    result.complete(JSONObject().put("translations", outArray))
+                }
+                return result
+            }
+            "pendingPasswordAttempt" -> {
+                val domain = obj.optString("domain").trim().lowercase()
+                val pageUrl = obj.optString("url").trim()
+                val username = obj.optString("username").trim()
+                val password = obj.optString("password")
+                val tid = findTabIdForSender(sender, pageUrl)
+                if (domain.isNotBlank() && password.isNotBlank() && tid != null) {
+                    mainHandler.post {
+                        tabCallbacks[tid]?.onPendingPasswordAttempt(domain, pageUrl, username, password)
+                    }
+                }
+            }
+            "savePasswordCandidate" -> {
+                val domain = obj.optString("domain").trim().lowercase()
+                val pageUrl = obj.optString("url").trim()
+                val username = obj.optString("username").trim()
+                val password = obj.optString("password")
+                val tid = findTabIdForSender(sender, pageUrl)
+                if (domain.isNotBlank() && password.isNotBlank() && tid != null) {
+                    mainHandler.post {
+                        tabCallbacks[tid]?.onSavePasswordCandidate(domain, pageUrl, username, password)
+                    }
+                }
+            }
+            "passwordFieldPresent" -> {
+                val domain = obj.optString("domain").trim().lowercase()
+                val pageUrl = obj.optString("url").trim()
+                val tid = findTabIdForSender(sender, pageUrl)
+                if (domain.isNotBlank() && tid != null) {
+                    mainHandler.post {
+                        tabCallbacks[tid]?.onPasswordFieldDetected(domain, pageUrl)
+                    }
+                }
+            }
+            "mediaStreamDetected" -> {
+                val streamUrl = obj.optString("url").trim()
+                val mimeType = obj.optString("mimeType").trim()
+                val kind = obj.optString("kind").trim()
+                val pageUrl = obj.optString("pageUrl").trim()
+                val tid = findTabIdForSender(sender, pageUrl)
+                if (tid != null && streamUrl.isNotBlank()) {
+                    com.example.mediacapture.ZenMediaSniffer.recordCandidate(
+                        tabId = tid,
+                        url = streamUrl,
+                        mimeType = mimeType,
+                        kind = kind
+                    )
+                }
+            }
+            "articleTextForTts" -> {
+                val title = obj.optString("title").trim()
+                val pageUrl = obj.optString("url").trim()
+                val text = obj.optString("text").trim()
+                val tid = findTabIdForSender(sender, pageUrl) ?: tabCallbacks.keys.firstOrNull()
+                if (tid != null && text.isNotBlank()) {
+                    mainHandler.post {
+                        tabCallbacks[tid]?.onArticleTextForTts(title, text)
                     }
                 }
             }
@@ -722,11 +1064,12 @@ object ZenGeckoManager {
         context: Context,
         tabId: String,
         isPrivate: Boolean = false,
-        isDesktop: Boolean = false
+        isDesktop: Boolean = false,
+        containerId: String? = null
     ): GeckoSession {
         return sessionPool.getOrPut(tabId) {
             tabSettings[tabId] = isDesktop
-            val settings = GeckoSessionSettings.Builder()
+            val settingsBuilder = GeckoSessionSettings.Builder()
                 .usePrivateMode(isPrivate)
                 .useTrackingProtection(true)
                 .suspendMediaWhenInactive(false)
@@ -738,8 +1081,10 @@ object ZenGeckoManager {
                     if (isDesktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                     else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
                 )
-                .build()
-            val session = GeckoSession(settings)
+            if (!isPrivate && !containerId.isNullOrBlank()) {
+                settingsBuilder.contextId(containerId)
+            }
+            val session = GeckoSession(settingsBuilder.build())
             session.open(getOrCreateRuntime(context))
             try {
                 session.setActive(true)
@@ -904,26 +1249,7 @@ object ZenGeckoManager {
             override fun onFilePrompt(
                 s: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.FilePrompt
-            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
-                val ctx = appContext
-                val picker = filePicker
-                if (ctx == null || picker == null) return GeckoResult.fromValue(prompt.dismiss())
-                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
-                val types = prompt.mimeTypes?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
-                mainHandler.post {
-                    picker(multiple, types) { uris ->
-                        result.complete(
-                            when {
-                                uris.isEmpty() -> prompt.dismiss()
-                                multiple -> prompt.confirm(ctx, uris.toTypedArray())
-                                else -> prompt.confirm(ctx, uris.first())
-                            }
-                        )
-                    }
-                }
-                return result
-            }
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = handleFilePrompt(prompt)
         }
     }
 
@@ -1013,6 +1339,13 @@ object ZenGeckoManager {
                 }
                 val userInitiated = System.currentTimeMillis() - lastUserTouchAt < USER_GESTURE_WINDOW_MS
                 val web = scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "resource" || scheme == "moz-extension"
+                if (!web && userInitiated && scheme in setOf("intent", "tel", "mailto", "sms", "geo", "market", "whatsapp", "tg", "discord", "spotify")) {
+                    val sourceHost = sessionLoadedUrls[tabId]?.let {
+                        runCatching { android.net.Uri.parse(it).host.orEmpty() }.getOrDefault("")
+                    }.orEmpty()
+                    mainHandler.post { ZenPromptController.promptExternalAppLaunch(uri, sourceHost) }
+                    return GeckoResult.fromValue(org.mozilla.geckoview.AllowOrDeny.DENY)
+                }
                 val host = runCatching { android.net.Uri.parse(uri).host }.getOrNull()
                 val isBlockedAd = isAdBlockActive && (
                     com.example.privacy.ZenAdBlockList.isBlockedHost(host) ||
@@ -1025,11 +1358,20 @@ object ZenGeckoManager {
                 }
                 return if (deny) GeckoResult.fromValue(org.mozilla.geckoview.AllowOrDeny.DENY) else null
             }
+
+            override fun onLoadError(
+                s: GeckoSession,
+                uri: String?,
+                error: org.mozilla.geckoview.WebRequestError
+            ): GeckoResult<String>? {
+                return GeckoResult.fromValue(ZenErrorPages.buildErrorDataUrl(uri, error))
+            }
         }
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(s: GeckoSession, url: String) {
                 tabAtTop[tabId] = true
+                com.example.mediacapture.ZenMediaSniffer.clearTab(tabId)
                 callback.onProgressChange(15, currentCanBack, currentCanForward)
             }
 
@@ -1057,6 +1399,23 @@ object ZenGeckoManager {
 
             override fun onProgressChange(s: GeckoSession, progress: Int) {
                 callback.onProgressChange(progress, currentCanBack, currentCanForward)
+            }
+
+            override fun onSecurityChange(
+                s: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
+            ) {
+                val snap = TabSecuritySnapshot(
+                    host = securityInfo.host.orEmpty(),
+                    origin = securityInfo.origin.orEmpty(),
+                    isSecure = securityInfo.isSecure,
+                    isException = securityInfo.isException,
+                    securityMode = securityInfo.securityMode,
+                    issuer = securityInfo.certificate?.issuerX500Principal?.name.orEmpty(),
+                    subject = securityInfo.certificate?.subjectX500Principal?.name.orEmpty()
+                )
+                tabSecuritySnapshots[tabId] = snap
+                mainHandler.post { callback.onSecurityChange(snap) }
             }
         }
 
@@ -1137,7 +1496,48 @@ object ZenGeckoManager {
             }
         }
 
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onAndroidPermissionsRequest(
+                s: GeckoSession,
+                permissions: Array<out String>?,
+                permCallback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                val permsArray = permissions?.map { it }?.toTypedArray() ?: emptyArray()
+                val requester = ZenPromptController.androidPermissionRequester
+                if (permsArray.isEmpty() || requester == null) {
+                    permCallback.reject()
+                    return
+                }
+                mainHandler.post {
+                    requester(permsArray) { granted ->
+                        if (granted) permCallback.grant() else permCallback.reject()
+                    }
+                }
+            }
+
+            override fun onContentPermissionRequest(
+                s: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int>? {
+                return ZenPromptController.handleContentPermissionRequest(perm)
+            }
+
+            override fun onMediaPermissionRequest(
+                s: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                mediaCallback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                ZenPromptController.handleMediaPermissionRequest(uri, video, audio, mediaCallback)
+            }
+        }
+
         session.promptDelegate = object : GeckoSession.PromptDelegate {
+            private fun activeHost(): String = sessionLoadedUrls[tabId]?.let {
+                runCatching { android.net.Uri.parse(it).host.orEmpty() }.getOrDefault("")
+            }.orEmpty()
+
             // Pop-up windows the engine would otherwise ask about: always deny.
             override fun onPopupPrompt(
                 s: GeckoSession,
@@ -1154,34 +1554,51 @@ object ZenGeckoManager {
                 return if (isAdBlockActive && unsolicited) {
                     GeckoResult.fromValue(prompt.dismiss())
                 } else {
-                    super.onAlertPrompt(s, prompt)
+                    ZenPromptController.showAlert(activeHost(), prompt)
                 }
             }
+
+            override fun onButtonPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showButtonConfirm(activeHost(), prompt)
+
+            override fun onTextPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showTextPrompt(activeHost(), prompt)
+
+            override fun onAuthPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AuthPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showAuthPrompt(activeHost(), prompt)
+
+            override fun onChoicePrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showChoicePrompt(activeHost(), prompt)
+
+            override fun onDateTimePrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.DateTimePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showDateTimePrompt(activeHost(), prompt)
+
+            override fun onColorPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ColorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showColorPrompt(activeHost(), prompt)
 
             // <input type="file"> (uploads).
             override fun onFilePrompt(
                 s: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.FilePrompt
-            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
-                val ctx = appContext
-                val picker = filePicker
-                if (ctx == null || picker == null) return GeckoResult.fromValue(prompt.dismiss())
-                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
-                val types = prompt.mimeTypes?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
-                mainHandler.post {
-                    picker(multiple, types) { uris ->
-                        result.complete(
-                            when {
-                                uris.isEmpty() -> prompt.dismiss()
-                                multiple -> prompt.confirm(ctx, uris.toTypedArray())
-                                else -> prompt.confirm(ctx, uris.first())
-                            }
-                        )
-                    }
-                }
-                return result
-            }
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = handleFilePrompt(prompt)
         }
 
         session.contentBlockingDelegate = object : ContentBlocking.Delegate {
@@ -1300,12 +1717,93 @@ object ZenGeckoManager {
             com.example.privacy.ZenPrivacyEngine.isAdOrPopupRedirect(uri, userInitiated = false)
     }
 
+    fun getSecuritySnapshot(tabId: String): TabSecuritySnapshot? = tabSecuritySnapshots[tabId]
+
+    fun findInPage(
+        tabId: String,
+        query: String,
+        backward: Boolean = false,
+        matchCase: Boolean = false,
+        onResult: (found: Boolean, current: Int, total: Int) -> Unit
+    ) {
+        val session = sessionPool[tabId]
+        if (session == null || !session.isOpen || query.isBlank()) {
+            runCatching { session?.finder?.clear() }
+            onResult(false, 0, 0)
+            return
+        }
+        var flags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+        if (backward) flags = flags or GeckoSession.FINDER_FIND_BACKWARDS
+        if (matchCase) flags = flags or GeckoSession.FINDER_FIND_MATCH_CASE
+        runCatching {
+            session.finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL)
+            session.finder.find(query, flags).accept(
+                { res ->
+                    mainHandler.post {
+                        if (res != null) {
+                            onResult(res.found, res.current, res.total)
+                        } else {
+                            onResult(false, 0, 0)
+                        }
+                    }
+                },
+                {
+                    mainHandler.post { onResult(false, 0, 0) }
+                }
+            )
+        }.onFailure {
+            onResult(false, 0, 0)
+        }
+    }
+
+    fun clearFindInPage(tabId: String) {
+        runCatching { sessionPool[tabId]?.finder?.clear() }
+    }
+
+    fun requestArticleTextForTts(tabId: String) {
+        val msg = JSONObject().put("type", "extractArticleText")
+        sessionLoadedUrls[tabId]?.let { msg.put("targetUrl", it) }
+        sendPageUxMessage(msg)
+    }
+
+    fun saveSessionAsPdf(tabId: String, title: String, onComplete: (java.io.File?) -> Unit) {
+        val ctx = appContext
+        val session = sessionPool[tabId]
+        if (ctx == null || session == null || !session.isOpen) {
+            onComplete(null)
+            return
+        }
+        runCatching {
+            session.saveAsPdf().accept(
+                { inputStream ->
+                    if (inputStream == null) {
+                        mainHandler.post { onComplete(null) }
+                    } else {
+                        ioScope.launch {
+                            val file = inputStream.use { stream ->
+                                com.example.share.ZenQrAndPdfTools.writePdfStreamToDownloads(ctx, title, stream)
+                            }
+                            mainHandler.post { onComplete(file) }
+                        }
+                    }
+                },
+                {
+                    mainHandler.post { onComplete(null) }
+                }
+            )
+        }.onFailure {
+            onComplete(null)
+        }
+    }
+
     fun getSession(tabId: String): GeckoSession? = sessionPool[tabId]
 
     fun removeSession(tabId: String) {
         activeMediaSessions.remove(tabId)
         sessionLoadedUrls.remove(tabId)
         tabCallbacks.remove(tabId)
+        tabSecuritySnapshots.remove(tabId)
+        com.example.mediacapture.ZenMediaSniffer.clearTab(tabId)
         tabAtTop.remove(tabId)
         mutedTabs.remove(tabId)
         tabSettings.remove(tabId)

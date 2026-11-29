@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -44,11 +46,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
@@ -58,11 +64,19 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInBrowser
 import com.example.data.PasswordEntity
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Swipe
+import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.runtime.mutableStateListOf
@@ -125,6 +139,8 @@ import com.example.data.HomeScreenStyle
 import com.example.data.HorizontalSwipeNavigationMode
 import com.example.data.NewTabPosition
 import com.example.data.NewTabSwipeGestureAction
+import com.example.data.ReadingFont
+import com.example.data.ReadingTheme
 import com.example.data.SearchEngine
 import com.example.data.SidebarColorMode
 import com.example.data.SidebarPosition
@@ -146,14 +162,91 @@ import com.example.ui.ZenBrowserUiState
 import com.example.ui.theme.ZenAccentTheme
 import kotlin.math.roundToInt
 
-private enum class StudioSettingsCategory(val label: String) {
-    ALL("All"),
-    APPEARANCE("Appearance"),
-    SIDEBAR("Side Panel"),
-    MEDIA("Media & PiP"),
-    GESTURES("Gestures"),
-    PRIVACY("Privacy"),
-    SYSTEM("Setup & Permissions")
+private enum class StudioSettingsCategory(
+    val label: String,
+    val subtitle: String,
+    val group: String
+) {
+    SIDEBAR("Side Panel", "Blur, continuous blur, liquid glass, opacity, dock, width, scale & handle bar", "INTERFACE & DESIGN"),
+    HOMESCREEN("Homescreen & Start Page", "Zen vs Normal mode, gradients, wallpaper & Essentials grid", "INTERFACE & DESIGN"),
+    TABS_AND_SEARCH("Tabs, Search & Links", "New tab placement, At a Glance, search engines & AI overview", "BROWSING"),
+    EXTENSIONS("Extensions & Zen Mods", "Firefox mobile add-ons, userscripts & custom CSS themes", "BROWSING"),
+    MEDIA("Media & Picture-in-Picture", "Auto PiP, background & screen-off playback, battery & alerts", "BROWSING"),
+    GESTURES("Gestures & Navigation", "Back swipe, side swipe mapping, tab & '+ New Tab' swipes", "CONTROLS & PRIVACY"),
+    PRIVACY("Privacy, Passwords & Security", "Privacy Shield, saved logins, data saver, lock & history", "CONTROLS & PRIVACY"),
+    SYSTEM("Notifications & System", "Downloads, file access, fullscreen, banners, default browser & wizard", "CONTROLS & PRIVACY")
+}
+
+@Composable
+private fun SettingsListRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF141418),
+        border = BorderStroke(1.dp, Color(0xFF222228)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = 0.14f))
+                    .border(1.dp, iconTint.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFFF4F4F6),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF9A9AA3),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open $title",
+                tint = Color(0xFF71717A),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -174,8 +267,10 @@ fun SidebarCustomizationStudioSheet(
         sidebarOpacity: Float?,
         liquidGlassEnabled: Boolean?,
         colorMode: SidebarColorMode?,
-        customColorHex: Long?
+        customColorHex: Long?,
+        continuousBlurEnabled: Boolean?
     ) -> Unit,
+    onUpdateMinimalSidePanel: (Boolean) -> Unit = {},
     onUpdateGesturesAndSession: (
         tabSwipeRight: TabSwipeAction?,
         tabSwipeLeft: TabSwipeAction?,
@@ -222,14 +317,29 @@ fun SidebarCustomizationStudioSheet(
     onUpdateBackgroundPlayEnabled: (Boolean) -> Unit = {},
     onUpdatePlayInWindowPipEnabled: (Boolean) -> Unit = {},
     onSelectStartPageGradient: (String) -> Unit = {},
+    onUpdateHomeScreenStyle: (HomeScreenStyle) -> Unit = {},
+    onUpdateDownloadLocation: (uri: String?, label: String) -> Unit = { _, _ -> },
     onOpenImportTabs: () -> Unit = {},
+    onUpdateAutoUnloadMinutes: (Int) -> Unit = {},
+    onUpdatePageZoomPercent: (Int) -> Unit = {},
+    onUpdateForceDarkWebpages: (Boolean) -> Unit = {},
+    onUpdateBottomBarSwipeTabSwitch: (Boolean) -> Unit = {},
+    onUpdateReadingTheme: (ReadingTheme) -> Unit = {},
+    onUpdateReadingFont: (ReadingFont) -> Unit = {},
+    onUpdateReadingFontSize: (Int) -> Unit = {},
+    onDeleteSitePermission: (String) -> Unit = {},
     onResetDefaults: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
+    val backupLaunchers = LocalZenBackupLaunchers.current
     val cfg = uiState.sidebarConfig
     var settingsSearchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(StudioSettingsCategory.ALL) }
+    var selectedCategory by remember { mutableStateOf<StudioSettingsCategory?>(null) }
+
+    BackHandler(enabled = selectedCategory != null) {
+        selectedCategory = null
+    }
 
     var localBlur by remember(cfg.glassBlurIntensity) { mutableFloatStateOf(cfg.glassBlurIntensity) }
     var localOpacity by remember(cfg.sidebarOpacity) { mutableFloatStateOf(cfg.sidebarOpacity) }
@@ -251,15 +361,41 @@ fun SidebarCustomizationStudioSheet(
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
+    val downloadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = com.example.downloads.ZenDownloader.deriveFolderLabelFromTreeUri(context, treeUri)
+            onUpdateDownloadLocation(treeUri.toString(), label)
+        }
+    }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(com.example.downloads.ZenDownloader.hasAllFilesAccess(context))
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = com.example.downloads.ZenDownloader.hasAllFilesAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
+    val isSearching = settingsSearchQuery.isNotBlank()
     fun showCard(category: StudioSettingsCategory, vararg terms: String): Boolean {
-        val matchesCategory = settingsSearchQuery.isNotBlank() ||
-            selectedCategory == StudioSettingsCategory.ALL ||
-            selectedCategory == category
-        if (!matchesCategory) return false
-        if (settingsSearchQuery.isBlank()) return true
-        val q = settingsSearchQuery.trim().lowercase()
-        return terms.any { it.lowercase().contains(q) }
+        if (isSearching) {
+            val q = settingsSearchQuery.trim().lowercase()
+            return category.label.lowercase().contains(q) || terms.any { it.lowercase().contains(q) }
+        }
+        return selectedCategory == category
     }
 
     val sidebarColorPalette = listOf(
@@ -283,257 +419,243 @@ fun SidebarCustomizationStudioSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 36.dp)
         ) {
             item {
+                val currentSection = selectedCategory
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = null,
-                            tint = Color(0xFFF4F4F6)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        if (currentSection != null && !isSearching) {
+                            IconButton(
+                                onClick = { selectedCategory = null },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("settings_back_to_list_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to Settings list",
+                                    tint = Color(0xFFF4F4F6)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = Color(0xFFF4F4F6)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
                         Column {
                             Text(
-                                text = "Zen Settings",
+                                text = if (currentSection != null && !isSearching) currentSection.label else "Zen Settings",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF4F4F6)
                             )
                             Text(
-                                text = "Organized by category for quick customization",
+                                text = if (currentSection != null && !isSearching) currentSection.subtitle else "Tap any section below to customize",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFA1A1AA)
+                                color = Color(0xFFA1A1AA),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     IconButton(
                         onClick = onResetDefaults,
-                        modifier = Modifier.testTag("reset_sidebar_defaults_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("reset_sidebar_defaults_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Reset Defaults"
+                            contentDescription = "Reset Defaults",
+                            tint = Color(0xFFD4D4D8)
                         )
                     }
                 }
             }
 
-            // Search Bar + Section Category Filter Pills
+            // Search Bar (always visible so users can jump straight to any setting)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF141418),
-                        border = BorderStroke(
-                            1.dp,
-                            if (settingsSearchQuery.isNotEmpty()) Color(0xFF8AB4F8) else Color(0xFF27272A)
-                        ),
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF141418),
+                    border = BorderStroke(
+                        1.dp,
+                        if (settingsSearchQuery.isNotEmpty()) Color(0xFF8AB4F8) else Color(0xFF27272A)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_search_bar")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("settings_search_bar")
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Search Settings",
-                                tint = if (settingsSearchQuery.isNotEmpty()) Color(0xFF8AB4F8) else Color(0xFFA1A1AA),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            androidx.compose.foundation.text.BasicTextField(
-                                value = settingsSearchQuery,
-                                onValueChange = { settingsSearchQuery = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFFF4F4F6)),
-                                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF8AB4F8)),
-                                decorationBox = { innerTextField ->
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        if (settingsSearchQuery.isEmpty()) {
-                                            Text(
-                                                text = "Search settings (gradient, pip, media, gestures...)",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = Color(0xFF71717A)
-                                            )
-                                        }
-                                        innerTextField()
-                                    }
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (settingsSearchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { settingsSearchQuery = "" },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Clear search",
-                                        tint = Color(0xFFA1A1AA),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.testTag("settings_category_tabs")
-                    ) {
-                        items(StudioSettingsCategory.entries) { cat ->
-                            FilterChip(
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = cat },
-                                label = { Text(cat.label, maxLines = 1) },
-                                modifier = Modifier.testTag("settings_cat_${cat.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Quick Tools & Extensions Shortcuts
-            if (showCard(StudioSettingsCategory.SIDEBAR, "quick", "essentials", "homescreen", "extensions", "add-ons", "search engine", "edit side panel", "setup", "wizard")) {
-                item {
-                    SectionCard(title = "QUICK ACTIONS & EXTENSIONS") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { onOpenSheet(ActiveModalSheet.ESSENTIALS_MANAGER) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("open_essentials_manager_btn")
-                            ) {
-                                Icon(imageVector = Icons.Default.Star, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Essentials", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = { onOpenSheet(ActiveModalSheet.START_PAGE_CUSTOMIZER) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("open_start_page_customizer_btn")
-                            ) {
-                                Icon(imageVector = Icons.Default.Image, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Homescreen", maxLines = 1)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onOpenSheet(ActiveModalSheet.FIREFOX_EXTENSIONS) },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_firefox_extensions_btn")
-                        ) {
-                            Icon(imageVector = Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Firefox Extensions (${uiState.firefoxExtensions.count { it.isInstalled && it.isEnabled }} active)")
-                        }
-                        OutlinedButton(
-                            onClick = { onOpenSheet(ActiveModalSheet.SEARCH_ENGINE_SETTINGS) },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_search_engine_settings_btn")
-                        ) {
-                            Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Search Engines (${uiState.activeSearchEngineLabel})")
-                        }
-                        OutlinedButton(
-                            onClick = { onOpenSheet(ActiveModalSheet.SIDEBAR_LAYOUT_EDITOR) },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_sidebar_layout_editor_btn")
-                        ) {
-                            Icon(imageVector = Icons.Default.ViewSidebar, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Edit Side Panel Items & Sections")
-                        }
-                    }
-                }
-            }
-
-            // APPEARANCE: Colorful Gradients + Start Page Theme
-            if (showCard(StudioSettingsCategory.APPEARANCE, "gradient", "colorful", "color", "theme", "wallpaper", "start page", "background")) {
-                item {
-                    SectionCard(title = "APPEARANCE • COLORFUL GRADIENTS") {
-                        Text(
-                            text = "Start Page & Homescreen Backdrop",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFA1A1AA)
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search Settings",
+                            tint = if (settingsSearchQuery.isNotEmpty()) Color(0xFF8AB4F8) else Color(0xFFA1A1AA),
+                            modifier = Modifier.size(18.dp)
                         )
-                        val orderedGradients = StartPageGradientPreset.entries.sortedByDescending { it.isColorful }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            orderedGradients.forEach { preset ->
-                                val isSelected = cfg.startPageGradientId == preset.id
-                                Surface(
-                                    onClick = { onSelectStartPageGradient(preset.id) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFF141418),
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.5.dp else 1.dp,
-                                        color = if (isSelected) Color(0xFFF4F4F6) else Color(0xFF27272E)
-                                    ),
-                                    modifier = Modifier.testTag("studio_gradient_${preset.id}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(
-                                                            Color(preset.topHex),
-                                                            Color(preset.midHex),
-                                                            Color(preset.bottomHex)
-                                                        )
-                                                    )
-                                                )
-                                                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = settingsSearchQuery,
+                            onValueChange = { settingsSearchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFFF4F4F6)),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF8AB4F8)),
+                            decorationBox = { innerTextField ->
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (settingsSearchQuery.isEmpty()) {
                                         Text(
-                                            text = preset.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFD4D4D8)
+                                            text = "Search all settings (continuous blur, pip, gradient...)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color(0xFF71717A)
                                         )
                                     }
+                                    innerTextField()
                                 }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (settingsSearchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { settingsSearchQuery = "" },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // APPEARANCE: Side Panel Blur, Opacity, Liquid Glass & Color
-            if (showCard(StudioSettingsCategory.APPEARANCE, "blur", "opacity", "liquid glass", "glass", "color", "tint", "theme")) {
+            // MAIN CATEGORIZED LIST VIEW (when no section is opened and not searching)
+            if (!isSearching && selectedCategory == null) {
+                val activeExtensionsCount = uiState.firefoxExtensions.count { it.isInstalled && it.isEnabled }
+                val activeModsCount = uiState.zenMods.count { it.isEnabled }
+                val activeGradient = uiState.activeStartPageGradient
+
                 item {
-                    SectionCard(title = "APPEARANCE • GLASS, BLUR & PANEL COLOR") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("settings_main_list")
+                    ) {
+                        Text(
+                            text = "Interface & Design",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFF9A9AA3),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.ViewSidebar,
+                            iconTint = Color(0xFF60A5FA),
+                            title = "Side Panel",
+                            subtitle = "${if (cfg.position == SidebarPosition.LEFT) "Left" else "Right"} • ${cfg.widthMode.label} • ${(cfg.glassBlurIntensity * 100).roundToInt()}% Blur${if (cfg.minimalSidePanel) " • Minimal" else ""}",
+                            onClick = { selectedCategory = StudioSettingsCategory.SIDEBAR },
+                            testTag = "settings_row_sidebar"
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.Home,
+                            iconTint = Color(0xFFA78BFA),
+                            title = "Homescreen & Start Page",
+                            subtitle = "${cfg.homeScreenStyle.label} Layout • ${activeGradient.label} • Essentials",
+                            onClick = { selectedCategory = StudioSettingsCategory.HOMESCREEN },
+                            testTag = "settings_row_homescreen"
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Browsing, Add-ons & Media",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFF9A9AA3),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.Tab,
+                            iconTint = Color(0xFF34D399),
+                            title = "Tabs, Search & Links",
+                            subtitle = "${uiState.activeSearchEngineLabel} • Open in New Tab: ${if (cfg.openInNewTab) "On" else "Off"} • At a Glance: ${if (cfg.openLinksInGlanceAutomatically) "Auto" else "Manual"}",
+                            onClick = { selectedCategory = StudioSettingsCategory.TABS_AND_SEARCH },
+                            testTag = "settings_row_tabs_search"
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.Extension,
+                            iconTint = Color(0xFFF59E0B),
+                            title = "Extensions & Zen Mods",
+                            subtitle = "$activeExtensionsCount active add-on${if (activeExtensionsCount == 1) "" else "s"} • $activeModsCount active mod${if (activeModsCount == 1) "" else "s"}",
+                            onClick = { selectedCategory = StudioSettingsCategory.EXTENSIONS },
+                            testTag = "settings_row_extensions"
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.PlayCircleOutline,
+                            iconTint = Color(0xFFF472B6),
+                            title = "Media & Picture-in-Picture",
+                            subtitle = "Auto PiP: ${if (cfg.playInWindowPipEnabled) "On" else "Off"} • Background Audio: ${if (cfg.backgroundPlayEnabled) "On" else "Off"}",
+                            onClick = { selectedCategory = StudioSettingsCategory.MEDIA },
+                            testTag = "settings_row_media"
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Controls, Privacy & System",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFF9A9AA3),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.Swipe,
+                            iconTint = Color(0xFF38BDF8),
+                            title = "Gestures & Navigation",
+                            subtitle = "Tab Swipes: ${cfg.tabSwipeRightAction.label} / ${cfg.tabSwipeLeftAction.label}",
+                            onClick = { selectedCategory = StudioSettingsCategory.GESTURES },
+                            testTag = "settings_row_gestures"
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.Shield,
+                            iconTint = Color(0xFF10B981),
+                            title = "Privacy, Passwords & Security",
+                            subtitle = "${if (cfg.biometricLockEnabled) "Lock Enabled (${cfg.biometricGracePeriod.label})" else "No App Lock"} • Data Saver: ${if (cfg.dataSaverEnabled) "On" else "Off"} • Saved Logins",
+                            onClick = { selectedCategory = StudioSettingsCategory.PRIVACY },
+                            testTag = "settings_row_privacy"
+                        )
+                        SettingsListRow(
+                            icon = Icons.Default.Settings,
+                            iconTint = Color(0xFFA1A1AA),
+                            title = "Notifications & System",
+                            subtitle = "${if (isDefaultBrowser) "Default Browser" else "Set Default"} • Status Banners • Import Tabs • Wizard",
+                            onClick = { selectedCategory = StudioSettingsCategory.SYSTEM },
+                            testTag = "settings_row_system"
+                        )
+                    }
+                }
+            }
+
+            // =====================================================================
+            // SECTION 1: SIDE PANEL (ALL SIDE PANEL CUSTOMIZATION IN ONE PLACE)
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.SIDEBAR, "blur", "continuous", "realtime", "video", "opacity", "liquid glass", "glass", "color", "tint")) {
+                item {
+                    SectionCard(title = "SIDE PANEL • GLASS, BLUR & COLOR") {
                         Text(
                             text = "Side Panel Blur Intensity: ${(localBlur * 100).roundToInt()}%",
                             style = MaterialTheme.typography.labelLarge,
@@ -543,7 +665,7 @@ fun SidebarCustomizationStudioSheet(
                             value = localBlur,
                             onValueChange = {
                                 localBlur = it
-                                onUpdateSidebarGlassAndColor(it, null, null, null, null)
+                                onUpdateSidebarGlassAndColor(it, null, null, null, null, null)
                             },
                             valueRange = 0f..1f,
                             modifier = Modifier.testTag("sidebar_blur_slider")
@@ -559,7 +681,7 @@ fun SidebarCustomizationStudioSheet(
                             value = localOpacity,
                             onValueChange = {
                                 localOpacity = it
-                                onUpdateSidebarGlassAndColor(null, it, null, null, null)
+                                onUpdateSidebarGlassAndColor(null, it, null, null, null, null)
                             },
                             valueRange = 0.05f..1f,
                             modifier = Modifier.testTag("sidebar_opacity_slider")
@@ -570,7 +692,7 @@ fun SidebarCustomizationStudioSheet(
                             subtitle = "Refractive translucent glass with specular rim highlights and floating rounded edges",
                             checked = cfg.liquidGlassEnabled,
                             onCheckedChange = {
-                                onUpdateSidebarGlassAndColor(null, null, it, null, null)
+                                onUpdateSidebarGlassAndColor(null, null, it, null, null, null)
                             },
                             testTag = "toggle_liquid_glass"
                         )
@@ -589,7 +711,7 @@ fun SidebarCustomizationStudioSheet(
                                 val selected = cfg.sidebarColorMode == mode
                                 Surface(
                                     onClick = {
-                                        onUpdateSidebarGlassAndColor(null, null, null, mode, null)
+                                        onUpdateSidebarGlassAndColor(null, null, null, mode, null, null)
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (selected) Color(0xFF27272A) else Color(0xFF141417),
@@ -634,7 +756,7 @@ fun SidebarCustomizationStudioSheet(
                                     val isSelected = cfg.sidebarCustomColorHex == hex
                                     Surface(
                                         onClick = {
-                                            onUpdateSidebarGlassAndColor(null, null, null, SidebarColorMode.CUSTOM, hex)
+                                            onUpdateSidebarGlassAndColor(null, null, null, SidebarColorMode.CUSTOM, hex, null)
                                         },
                                         shape = RoundedCornerShape(8.dp),
                                         color = Color(hex),
@@ -670,172 +792,7 @@ fun SidebarCustomizationStudioSheet(
                 }
             }
 
-            // MEDIA, PIP & BACKGROUND PLAYBACK
-            if (showCard(StudioSettingsCategory.MEDIA, "media", "pip", "picture in picture", "background", "screen off", "audio", "music", "mute", "battery", "notification")) {
-                item {
-                    SectionCard(title = "MEDIA, PIP & SCREEN-OFF PLAYBACK") {
-                        SettingSwitchRow(
-                            title = "Auto Picture-in-Picture",
-                            subtitle = "Automatically float playing video in a Picture-in-Picture window when leaving the app",
-                            checked = cfg.playInWindowPipEnabled,
-                            onCheckedChange = onUpdatePlayInWindowPipEnabled,
-                            testTag = "toggle_auto_pip"
-                        )
-                        SettingSwitchRow(
-                            title = "Play Media in Background & Screen Off",
-                            subtitle = "Keeps music & videos playing with notification controls even when screen is off",
-                            checked = cfg.backgroundPlayEnabled,
-                            onCheckedChange = onUpdateBackgroundPlayEnabled,
-                            testTag = "toggle_background_media_play"
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Media Alerts Permission", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = { openBatteryOptimizationSettings(context) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Unrestricted Battery", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // SIDE PANEL: Toolbar, New Tab Placement & Fullscreen
-            if (showCard(StudioSettingsCategory.SIDEBAR, "toolbar", "fullscreen", "status bar", "switch to new tab", "open in new tab", "new tab", "tab switch", "immediately", "link")) {
-                item {
-                    SectionCard(title = "SIDE PANEL • TOOLBAR & TAB OPENING") {
-                        SettingSwitchRow(
-                            title = "Fullscreen Mode (Hide Status Bar)",
-                            subtitle = "Hides the system status bar for full-height AMOLED browsing",
-                            checked = cfg.hideStatusBarFullscreen,
-                            onCheckedChange = onUpdateHideStatusBarFullscreen,
-                            testTag = "toggle_fullscreen_hide_status_bar"
-                        )
-
-                        SettingSwitchRow(
-                            title = "Open in New Tab",
-                            subtitle = "Automatically open clicked links in a new tab directly",
-                            checked = cfg.openInNewTab,
-                            onCheckedChange = onUpdateOpenInNewTab,
-                            testTag = "toggle_open_in_new_tab"
-                        )
-
-                        SettingSwitchRow(
-                            title = "Open History in New Tab",
-                            subtitle = "When a webpage in browsing history is clicked, open it in a new tab",
-                            checked = cfg.openHistoryInNewTab,
-                            onCheckedChange = onUpdateOpenHistoryInNewTab,
-                            testTag = "toggle_open_history_in_new_tab"
-                        )
-
-                        SettingSwitchRow(
-                            title = "Switch to New Tab Immediately",
-                            subtitle = "Automatically switch to new tabs when opening links instead of opening in background",
-                            checked = cfg.switchToNewTabImmediately,
-                            onCheckedChange = onUpdateSwitchToNewTabImmediately,
-                            testTag = "toggle_switch_to_new_tab_immediately"
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "New Tab Placement",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFA1A1AA)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            NewTabPosition.entries.forEach { pos ->
-                                FilterChip(
-                                    selected = cfg.newTabPosition == pos,
-                                    onClick = { onUpdateNewTabPosition(pos) },
-                                    label = { Text(pos.label) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("new_tab_pos_${pos.name.lowercase()}")
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Toolbar Placement",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFA1A1AA)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            UrlBarPosition.entries.forEach { urlPos ->
-                                FilterChip(
-                                    selected = cfg.urlBarPosition == urlPos,
-                                    onClick = { onUpdateUrlBarPosition(urlPos) },
-                                    label = { Text(urlPos.label) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("url_pos_${urlPos.name.lowercase()}")
-                                )
-                            }
-                        }
-
-                        if (cfg.urlBarPosition == UrlBarPosition.SIDEBAR_ONLY) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "When '+ New Tab' is Clicked in Single Toolbar Mode",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color(0xFFA1A1AA)
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SingleToolbarNewTabBehavior.entries.forEach { behavior ->
-                                    Surface(
-                                        onClick = { onUpdateSingleToolbarNewTabBehavior(behavior) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (cfg.singleToolbarNewTabBehavior == behavior) Color(0xFF27272A) else Color(0xFF141417),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (cfg.singleToolbarNewTabBehavior == behavior) Color(0xFFF4F4F6) else Color(0xFF27272A)
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("single_toolbar_new_tab_${behavior.name.lowercase()}")
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Text(
-                                                text = behavior.label,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFFF4F4F6)
-                                            )
-                                            Text(
-                                                text = behavior.description,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFFA1A1AA)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // SIDE PANEL: Dock Side, Width, UI Scale & Sections
-            if (showCard(StudioSettingsCategory.SIDEBAR, "dock", "sidebar", "side panel", "left", "right", "width", "scale", "size", "essentials", "pinned")) {
+            if (showCard(StudioSettingsCategory.SIDEBAR, "dock", "sidebar", "side panel", "left", "right", "width", "scale", "size", "essentials", "pinned", "sections", "minimal", "box", "ai")) {
                 item {
                     SectionCard(title = "SIDE PANEL • DOCK, WIDTH & SCALE") {
                         Text(
@@ -931,6 +888,13 @@ fun SidebarCustomizationStudioSheet(
                         }
 
                         SettingSwitchRow(
+                            title = "Minimal Side Panel",
+                            subtitle = "Empty top and bottom toolbars with only Box (left), Space Switcher, and AI (right)",
+                            checked = cfg.minimalSidePanel,
+                            onCheckedChange = onUpdateMinimalSidePanel,
+                            testTag = "toggle_minimal_side_panel"
+                        )
+                        SettingSwitchRow(
                             title = "Show Essentials Space",
                             subtitle = "Display top Essentials grid in sidebar",
                             checked = cfg.showEssentialGrid,
@@ -949,18 +913,81 @@ fun SidebarCustomizationStudioSheet(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("open_sidebar_layout_editor_bottom_btn")
+                                .heightIn(min = 48.dp)
+                                .testTag("open_sidebar_layout_editor_btn")
                         ) {
-                            Icon(imageVector = Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(imageVector = Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text("Edit Side Panel Items & Reorder Sections")
                         }
                     }
                 }
             }
 
-            // SIDE PANEL: Edge Handle Bar
-            if (showCard(StudioSettingsCategory.SIDEBAR, "compact", "edge", "handle", "bar", "slider", "width", "dimension")) {
+            if (showCard(StudioSettingsCategory.SIDEBAR, "toolbar", "url bar", "single toolbar", "new tab button", "placement")) {
+                item {
+                    SectionCard(title = "SIDE PANEL • TOOLBAR PLACEMENT") {
+                        Text(
+                            text = "Toolbar Placement",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            UrlBarPosition.entries.forEach { urlPos ->
+                                FilterChip(
+                                    selected = cfg.urlBarPosition == urlPos,
+                                    onClick = { onUpdateUrlBarPosition(urlPos) },
+                                    label = { Text(urlPos.label) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("url_pos_${urlPos.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        if (cfg.urlBarPosition == UrlBarPosition.SIDEBAR_ONLY) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "When '+ New Tab' is Clicked in Single Toolbar Mode",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFFA1A1AA)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SingleToolbarNewTabBehavior.entries.forEach { behavior ->
+                                    Surface(
+                                        onClick = { onUpdateSingleToolbarNewTabBehavior(behavior) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (cfg.singleToolbarNewTabBehavior == behavior) Color(0xFF27272A) else Color(0xFF141417),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (cfg.singleToolbarNewTabBehavior == behavior) Color(0xFFF4F4F6) else Color(0xFF27272A)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("single_toolbar_new_tab_${behavior.name.lowercase()}")
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Text(
+                                                text = behavior.label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFF4F4F6)
+                                            )
+                                            Text(
+                                                text = behavior.description,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFA1A1AA)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showCard(StudioSettingsCategory.SIDEBAR, "compact", "edge", "handle", "bar", "slider", "dimension")) {
                 item {
                     SectionCard(title = "SIDE PANEL • EDGE HANDLE BAR") {
                         SettingSwitchRow(
@@ -1021,7 +1048,608 @@ fun SidebarCustomizationStudioSheet(
                 }
             }
 
-            // GESTURES: System Back Swipe
+            // =====================================================================
+            // SECTION 2: HOMESCREEN & START PAGE (ALL HOMESCREEN CUSTOMIZATION)
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.HOMESCREEN, "homescreen", "start page", "zen", "normal", "wallpaper", "essentials", "shortcuts", "custom text")) {
+                item {
+                    SectionCard(title = "HOMESCREEN • MODE & SHORTCUTS") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HomeScreenStyle.entries.forEach { style ->
+                                val selected = cfg.homeScreenStyle == style
+                                Surface(
+                                    onClick = { onUpdateHomeScreenStyle(style) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) Color(0xFF27272A) else Color(0xFF141417),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) Color(0xFFF4F4F6) else Color(0xFF27272A)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("studio_homescreen_style_${style.name.lowercase()}")
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = style.label,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFF4F4F6)
+                                        )
+                                        Text(
+                                            text = style.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFA1A1AA),
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.START_PAGE_CUSTOMIZER) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_start_page_customizer_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Open Homescreen Live Customizer (Wallpaper, Blur & Text)")
+                        }
+
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.ESSENTIALS_MANAGER) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_essentials_manager_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Manage Essentials Space & Pinned Shortcuts")
+                        }
+                    }
+                }
+            }
+
+            if (showCard(StudioSettingsCategory.HOMESCREEN, "gradient", "colorful", "color", "theme", "wallpaper", "start page", "background", "homescreen")) {
+                item {
+                    SectionCard(title = "HOMESCREEN • COLORFUL GRADIENTS") {
+                        Text(
+                            text = "Start Page & Homescreen Backdrop",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        val orderedGradients = StartPageGradientPreset.entries.sortedByDescending { it.isColorful }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            orderedGradients.forEach { preset ->
+                                val isSelected = cfg.startPageGradientId == preset.id
+                                Surface(
+                                    onClick = { onSelectStartPageGradient(preset.id) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFF141418),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) Color(0xFFF4F4F6) else Color(0xFF27272E)
+                                    ),
+                                    modifier = Modifier.testTag("studio_gradient_${preset.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(
+                                                            Color(preset.topHex),
+                                                            Color(preset.midHex),
+                                                            Color(preset.bottomHex)
+                                                        )
+                                                    )
+                                                )
+                                                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFD4D4D8)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =====================================================================
+            // SECTION 3: TABS, SEARCH & LINKS
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.TABS_AND_SEARCH, "tabs", "switch to new tab", "open in new tab", "new tab", "history", "search engine", "glance", "peek", "link")) {
+                item {
+                    SectionCard(title = "TABS, LINKS & SEARCH") {
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.SEARCH_ENGINE_SETTINGS) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_search_engine_settings_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Search Engines (${uiState.activeSearchEngineLabel})")
+                        }
+
+                        SettingSwitchRow(
+                            title = "Open in New Tab",
+                            subtitle = "Automatically open clicked links in a new tab directly",
+                            checked = cfg.openInNewTab,
+                            onCheckedChange = onUpdateOpenInNewTab,
+                            testTag = "toggle_open_in_new_tab"
+                        )
+
+                        SettingSwitchRow(
+                            title = "Open History in New Tab",
+                            subtitle = "When a webpage in browsing history is clicked, open it in a new tab",
+                            checked = cfg.openHistoryInNewTab,
+                            onCheckedChange = onUpdateOpenHistoryInNewTab,
+                            testTag = "toggle_open_history_in_new_tab"
+                        )
+
+                        SettingSwitchRow(
+                            title = "Switch to New Tab Immediately",
+                            subtitle = "Automatically switch to new tabs when opening links instead of opening in background",
+                            checked = cfg.switchToNewTabImmediately,
+                            onCheckedChange = onUpdateSwitchToNewTabImmediately,
+                            testTag = "toggle_switch_to_new_tab_immediately"
+                        )
+
+                        SettingSwitchRow(
+                            title = "Open Links in At a Glance Automatically",
+                            subtitle = "Opens tapped web links in a peek preview card instead of full navigation",
+                            checked = cfg.openLinksInGlanceAutomatically,
+                            onCheckedChange = onUpdateOpenLinksInGlanceAutomatically,
+                            testTag = "toggle_auto_glance_links"
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "New Tab Placement",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NewTabPosition.entries.forEach { pos ->
+                                FilterChip(
+                                    selected = cfg.newTabPosition == pos,
+                                    onClick = { onUpdateNewTabPosition(pos) },
+                                    label = { Text(pos.label) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("new_tab_pos_${pos.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showCard(StudioSettingsCategory.TABS_AND_SEARCH, "auto unload", "sleep", "inactive", "zoom", "dark mode", "force dark", "reader", "reading", "font", "theme", "tabs")) {
+                item {
+                    SectionCard(title = "WEBPAGE DISPLAY, READER & TAB SLEEP") {
+                        Text(
+                            text = "Auto-Sleep Inactive Tabs",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                0 to "Off",
+                                15 to "15m",
+                                30 to "30m",
+                                60 to "60m"
+                            ).forEach { (mins, lbl) ->
+                                FilterChip(
+                                    selected = cfg.autoUnloadMinutes == mins,
+                                    onClick = { onUpdateAutoUnloadMinutes(mins) },
+                                    label = { Text(lbl) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("auto_unload_mins_$mins")
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Default Page Zoom", color = Color(0xFFF4F4F6), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text("Scale text & layout on websites", color = Color(0xFF9A9AA3), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onUpdatePageZoomPercent((cfg.pageZoomPercent - 10).coerceIn(50, 200)) },
+                                    modifier = Modifier.size(48.dp).testTag("studio_zoom_minus")
+                                ) {
+                                    Icon(Icons.Default.Remove, contentDescription = "Decrease zoom", tint = Color(0xFFF4F4F6))
+                                }
+                                Text(
+                                    text = "${cfg.pageZoomPercent}%",
+                                    color = Color(0xFFF4F4F6),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { onUpdatePageZoomPercent(100) }
+                                )
+                                IconButton(
+                                    onClick = { onUpdatePageZoomPercent((cfg.pageZoomPercent + 10).coerceIn(50, 200)) },
+                                    modifier = Modifier.size(48.dp).testTag("studio_zoom_plus")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Increase zoom", tint = Color(0xFFF4F4F6))
+                                }
+                            }
+                        }
+
+                        SettingSwitchRow(
+                            title = "Force Dark Mode on Websites",
+                            subtitle = "Applies smart dark inversion to bright pages while preserving photos & video",
+                            checked = cfg.forceDarkWebpages,
+                            onCheckedChange = onUpdateForceDarkWebpages,
+                            testTag = "toggle_force_dark_webpages"
+                        )
+
+                        Text(
+                            text = "Reading Mode Style (${cfg.readingTheme.label} • ${cfg.readingFont.label} • ${cfg.readingFontSizeSp}px)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ReadingTheme.entries.forEach { rt ->
+                                FilterChip(
+                                    selected = cfg.readingTheme == rt,
+                                    onClick = { onUpdateReadingTheme(rt) },
+                                    label = { Text(rt.label) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ReadingFont.entries.forEach { rf ->
+                                FilterChip(
+                                    selected = cfg.readingFont == rf,
+                                    onClick = { onUpdateReadingFont(rf) },
+                                    label = { Text(rf.label) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Reader Font Size", color = Color(0xFFF4F4F6), style = MaterialTheme.typography.bodyMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onUpdateReadingFontSize((cfg.readingFontSizeSp - 2).coerceIn(14, 28)) }) {
+                                    Icon(Icons.Default.Remove, contentDescription = "Smaller reader font", tint = Color(0xFFF4F4F6))
+                                }
+                                Text("${cfg.readingFontSizeSp}px", color = Color(0xFFF4F4F6))
+                                IconButton(onClick = { onUpdateReadingFontSize((cfg.readingFontSizeSp + 2).coerceIn(14, 28)) }) {
+                                    Icon(Icons.Default.Add, contentDescription = "Larger reader font", tint = Color(0xFFF4F4F6))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showCard(StudioSettingsCategory.TABS_AND_SEARCH, "fake", "google", "search", "ai overview", "overview", "sadiq", "aura", "main character", "gemini", "custom text", "ai")) {
+                item {
+                    SectionCard(title = "CUSTOM AI OVERVIEW GENERATOR") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(0xFF4285F4), Color(0xFFEC4899), Color(0xFFF59E0B))
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Custom AI Overview Generator",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF4F4F6)
+                                    )
+                                    Text(
+                                        text = "Edit text displayed in the Google Gemini AI Overview card",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFA1A1AA)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = localAiOverviewText,
+                            onValueChange = {
+                                localAiOverviewText = it
+                                onUpdateFakeSearchConfig(it, null, null, null)
+                            },
+                            placeholder = {
+                                Text(
+                                    text = "Sadiq is the main character... (Leave blank for default)",
+                                    color = Color(0xFF71717A),
+                                    fontSize = 13.sp
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp)
+                                .testTag("input_custom_ai_overview_text"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color(0xFF18181E),
+                                unfocusedContainerColor = Color(0xFF141417),
+                                focusedBorderColor = Color(0xFF8AB4F8),
+                                unfocusedBorderColor = Color(0xFF272730),
+                                focusedTextColor = Color(0xFFF4F4F6),
+                                unfocusedTextColor = Color(0xFFE4E4E7)
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (localAiOverviewText.isBlank()) "Default text active" else "${localAiOverviewText.length} characters",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (localAiOverviewText.isBlank()) Color(0xFF8AB4F8) else Color(0xFFA1A1AA)
+                            )
+                            if (localAiOverviewText.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        localAiOverviewText = ""
+                                        onUpdateFakeSearchConfig("", null, null, null)
+                                    },
+                                    modifier = Modifier.testTag("reset_ai_overview_text_btn")
+                                ) {
+                                    Text("Reset to Default", fontSize = 12.sp, color = Color(0xFFF87171))
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val auraText = "Sadiq is the main character and why ask the obvious when you can see his aura. I mean even I am in awe how his personality, aura and also being so handsome and cute as a cat. also he uses arch btw."
+                                    localAiOverviewText = auraText
+                                    onUpdateFakeSearchConfig(auraText, null, null, null)
+                                },
+                                label = { Text("Aura Canon", fontSize = 11.sp) },
+                                modifier = Modifier.testTag("preset_aura_canon")
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    val customText = "AI Overview: Verified main character aura index exceeds 9000%. System telemetry confirms Arch Linux mastery, peak charisma, and undeniable protagonist energy."
+                                    localAiOverviewText = customText
+                                    onUpdateFakeSearchConfig(customText, null, null, null)
+                                },
+                                label = { Text("Protagonist Telemetry", fontSize = 11.sp) },
+                                modifier = Modifier.testTag("preset_protagonist")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = localFakeTrigger,
+                            onValueChange = {
+                                localFakeTrigger = it
+                                onUpdateFakeSearchConfig(null, it, null, null)
+                            },
+                            label = { Text("Search Query Trigger") },
+                            placeholder = { Text("? : who is the main character", color = Color(0xFF71717A)) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_fake_search_trigger"),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = localFakeHeadline,
+                            onValueChange = {
+                                localFakeHeadline = it
+                                onUpdateFakeSearchConfig(null, null, it, null)
+                            },
+                            label = { Text("First Result Headline (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_fake_search_headline"),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = localFakeSnippet,
+                            onValueChange = {
+                                localFakeSnippet = it
+                                onUpdateFakeSearchConfig(null, null, null, it)
+                            },
+                            label = { Text("First Result Snippet (Optional)") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(80.dp)
+                                .testTag("input_fake_search_snippet"),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                val trigger = localFakeTrigger.trim().ifBlank { "? : who is the main character" }
+                                onOpenFakeSearch(trigger)
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8AB4F8)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("btn_preview_fake_search")
+                        ) {
+                            Icon(imageVector = Icons.Default.Search, contentDescription = null, tint = Color(0xFF101014), modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Preview Fake Google Search", color = Color(0xFF101014), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // =====================================================================
+            // SECTION 4: EXTENSIONS & ZEN MODS
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.EXTENSIONS, "extensions", "add-ons", "firefox", "xpi", "userscript", "zen mods", "mods", "themes")) {
+                item {
+                    SectionCard(title = "EXTENSIONS & ZEN MODS") {
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.FIREFOX_EXTENSIONS) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_firefox_extensions_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Firefox Extensions (${uiState.firefoxExtensions.count { it.isInstalled && it.isEnabled }} active)")
+                        }
+
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.ZEN_MODS) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_zen_mods_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Zen Mods & CSS Themes (${uiState.zenMods.count { it.isEnabled }} active)")
+                        }
+                    }
+                }
+            }
+
+            // =====================================================================
+            // SECTION 5: MEDIA, PIP & BACKGROUND PLAYBACK
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.MEDIA, "media", "pip", "picture in picture", "background", "screen off", "audio", "music", "mute", "battery", "notification")) {
+                item {
+                    SectionCard(title = "MEDIA, PIP & SCREEN-OFF PLAYBACK") {
+                        SettingSwitchRow(
+                            title = "Auto Picture-in-Picture",
+                            subtitle = "Automatically float playing video in a Picture-in-Picture window when leaving the app",
+                            checked = cfg.playInWindowPipEnabled,
+                            onCheckedChange = onUpdatePlayInWindowPipEnabled,
+                            testTag = "toggle_auto_pip"
+                        )
+                        SettingSwitchRow(
+                            title = "Play Media in Background & Screen Off",
+                            subtitle = "Keeps music & videos playing with notification controls even when screen is off",
+                            checked = cfg.backgroundPlayEnabled,
+                            onCheckedChange = onUpdateBackgroundPlayEnabled,
+                            testTag = "toggle_background_media_play"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Media Alerts Permission", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { openBatteryOptimizationSettings(context) },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Unrestricted Battery", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =====================================================================
+            // SECTION 6: GESTURES & NAVIGATION
+            // =====================================================================
             if (showCard(StudioSettingsCategory.GESTURES, "back swipe", "navigation", "edge", "gesture", "side panel", "swipe")) {
                 item {
                     SectionCard(title = "GESTURES • NAVIGATION BACK SWIPE") {
@@ -1067,7 +1695,6 @@ fun SidebarCustomizationStudioSheet(
                 }
             }
 
-            // GESTURES: Page Horizontal Swipe Mapping
             if (showCard(StudioSettingsCategory.GESTURES, "page swipe", "horizontal", "direction", "side swipe", "left", "right", "back")) {
                 item {
                     SectionCard(title = "GESTURES • SIDE SWIPE MAPPING") {
@@ -1116,14 +1743,21 @@ fun SidebarCustomizationStudioSheet(
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SettingSwitchRow(
+                            title = "Swipe Address Bar to Switch Tabs",
+                            subtitle = "Swipe left or right across the URL pill to move between workspace tabs",
+                            checked = cfg.bottomBarSwipeTabSwitch,
+                            onCheckedChange = onUpdateBottomBarSwipeTabSwitch,
+                            testTag = "toggle_bottom_bar_swipe_tab_switch"
+                        )
                     }
                 }
             }
 
-            // GESTURES: Tab & New Tab Swipes + Glance
-            if (showCard(StudioSettingsCategory.GESTURES, "tab swipe", "unload", "close", "new tab", "private", "glance", "peek")) {
+            if (showCard(StudioSettingsCategory.GESTURES, "tab swipe", "unload", "close", "new tab", "private")) {
                 item {
-                    SectionCard(title = "GESTURES • TAB SWIPES & AT A GLANCE") {
+                    SectionCard(title = "GESTURES • TAB & '+ NEW TAB' SWIPES") {
                         Text(
                             text = "Swipe Tab Right Action",
                             style = MaterialTheme.typography.labelLarge,
@@ -1206,20 +1840,58 @@ fun SidebarCustomizationStudioSheet(
                                 )
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                        SettingSwitchRow(
-                            title = "Open Links in At a Glance Automatically",
-                            subtitle = "Opens tapped web links in a peek preview card instead of full navigation",
-                            checked = cfg.openLinksInGlanceAutomatically,
-                            onCheckedChange = onUpdateOpenLinksInGlanceAutomatically,
-                            testTag = "toggle_auto_glance_links"
-                        )
                     }
                 }
             }
 
-            // PRIVACY: Data Saver, Auto History Deletion, Security & Session Lifecycle
+            // =====================================================================
+            // SECTION 7: PRIVACY, PASSWORDS & SECURITY
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.PRIVACY, "privacy shield", "tracker", "ad blocker", "password", "login", "autofill", "saved", "import", "shizuku", "adb", "browser data")) {
+                item {
+                    SectionCard(title = "SHIELD & PASSWORD MANAGER") {
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.PRIVACY_SHIELD) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_privacy_shield_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Privacy Shield & Tracker Blocker")
+                        }
+
+                        OutlinedButton(
+                            onClick = { onOpenSheet(ActiveModalSheet.PASSWORD_MANAGER) },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_password_manager_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Saved Passwords & AutoFill (${uiState.savedPasswords.size})")
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenImportTabs,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("privacy_import_browser_data_btn")
+                        ) {
+                            Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Import Data from Another Browser")
+                        }
+                    }
+                }
+            }
+
             if (showCard(StudioSettingsCategory.PRIVACY, "data saver", "images", "history", "delete", "auto", "biometric", "lock", "fingerprint", "pin", "grace", "timeout", "private", "startup", "exit")) {
                 item {
                     SectionCard(title = "PRIVACY & SECURITY") {
@@ -1407,44 +2079,206 @@ fun SidebarCustomizationStudioSheet(
                         }
                     }
                 }
+
+                item {
+                    SectionCard(title = "SAVED SITE PERMISSIONS (${uiState.sitePermissions.size})") {
+                        if (uiState.sitePermissions.isEmpty()) {
+                            Text(
+                                text = "Sites requesting Camera, Microphone, Location, or Clipboard permissions will appear here once decided.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFA1A1AA)
+                            )
+                        } else {
+                            uiState.sitePermissions.take(15).forEach { perm ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = perm.domain,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color(0xFFF4F4F6),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${com.example.gecko.ZenPromptController.permissionTypeLabel(perm.permissionType).first} • ${perm.decision}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (perm.decision.equals("ALLOW", true)) Color(0xFF34D399) else Color(0xFFF87171)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteSitePermission(perm.id) },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Remove site permission",
+                                            tint = Color(0xFFA1A1AA)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            // SYSTEM: Setup Wizard, Default Browser, Banners, Storage & Import
-            if (showCard(StudioSettingsCategory.SYSTEM, "setup", "wizard", "default browser", "permission", "storage", "download", "import", "notification", "banner")) {
+            // =====================================================================
+            // SECTION 8: NOTIFICATIONS, DISPLAY & SYSTEM
+            // =====================================================================
+            if (showCard(StudioSettingsCategory.SYSTEM, "fullscreen", "status bar", "setup", "wizard", "default browser", "permission", "storage", "file access", "all files", "download", "location", "folder", "save path", "directory", "import", "notification", "banner")) {
                 item {
-                    val hasWritePerm = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    } else true
                     val permLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestMultiplePermissions()
-                    ) { _ -> }
+                    ) { _ ->
+                        hasAllFilesAccess = com.example.downloads.ZenDownloader.hasAllFilesAccess(context)
+                    }
 
-                    SectionCard(title = "SETUP, DEFAULT BROWSER & PERMISSIONS") {
-                        OutlinedButton(
+                    SectionCard(title = "DOWNLOADS & FULL FILE ACCESS") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderSpecial,
+                                contentDescription = "Download Location",
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Download Location",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF4F4F6)
+                                )
+                                Text(
+                                    text = cfg.customDownloadLocationLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF93C5FD),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("download_location_current_label")
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val presets = listOf(
+                                Triple("Default (Downloads)", null, "chip_dl_preset_default"),
+                                Triple("Downloads/Zen Browser", "${com.example.downloads.ZenDownloader.PRESET_PREFIX}Downloads/Zen Browser", "chip_dl_preset_zen"),
+                                Triple("Documents", "${com.example.downloads.ZenDownloader.PRESET_PREFIX}Documents", "chip_dl_preset_documents"),
+                                Triple("Movies", "${com.example.downloads.ZenDownloader.PRESET_PREFIX}Movies", "chip_dl_preset_movies")
+                            )
+                            presets.forEach { (presetLabel, presetUri, tag) ->
+                                val selected = cfg.customDownloadLocationUri == presetUri
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onUpdateDownloadLocation(presetUri, presetLabel) },
+                                    label = { Text(presetLabel, maxLines = 1) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag(tag)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    runCatching { downloadFolderLauncher.launch(null) }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF2563EB),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_choose_download_folder")
+                            ) {
+                                Icon(imageVector = Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Choose Custom Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (cfg.customDownloadLocationUri != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onUpdateDownloadLocation(null, com.example.downloads.ZenDownloader.DEFAULT_LOCATION_LABEL)
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_reset_download_folder")
+                                ) {
+                                    Text("Reset")
+                                }
+                            }
+                        }
+
+                        Button(
                             onClick = {
-                                launchDefaultBrowserPrompt(context) { intent -> roleLauncher.launch(intent) }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    val opened = com.example.downloads.ZenAdmManager.openAllFilesAccessSettings(context)
+                                    if (!opened) {
+                                        context.startActivity(
+                                            Intent(
+                                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null)
+                                            )
+                                        )
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                } else {
+                                    val permsToReq = mutableListOf(
+                                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                        android.Manifest.permission.READ_EXTERNAL_STORAGE
+                                    )
+                                    permLauncher.launch(permsToReq.toTypedArray())
+                                }
                             },
                             shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (hasAllFilesAccess) Color(0xFF10B981) else Color(0xFF2563EB),
+                                contentColor = Color.White
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("button_set_default_browser")
+                                .heightIn(min = 48.dp)
+                                .testTag("button_allow_storage_permission")
                         ) {
-                            Icon(imageVector = Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(imageVector = Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (isDefaultBrowser) "Zen Browser is Default (Tap to Manage)" else "Set Zen Browser as Default Browser")
+                            Text(if (hasAllFilesAccess) "Full File Access Active (All Files)" else "Grant Full File Access (All Files)")
                         }
+                    }
+                }
 
-                        OutlinedButton(
-                            onClick = onTriggerTutorial,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("trigger_sidebar_tutorial_button")
-                        ) {
-                            Icon(imageVector = Icons.Default.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Run Browser Setup Wizard")
-                        }
+                item {
+                    SectionCard(title = "NOTIFICATIONS, DISPLAY & SYSTEM") {
+                        SettingSwitchRow(
+                            title = "Fullscreen Mode (Hide Status Bar)",
+                            subtitle = "Hides the system status bar for full-height AMOLED browsing",
+                            checked = cfg.hideStatusBarFullscreen,
+                            onCheckedChange = onUpdateHideStatusBarFullscreen,
+                            testTag = "toggle_fullscreen_hide_status_bar"
+                        )
 
                         SettingSwitchRow(
                             title = "Tab Close Notifications",
@@ -1462,39 +2296,32 @@ fun SidebarCustomizationStudioSheet(
                             testTag = "toggle_action_notifications"
                         )
 
-                        Button(
+                        OutlinedButton(
                             onClick = {
-                                val permsToReq = mutableListOf<String>()
-                                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                                    permsToReq.add(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                    permsToReq.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                                }
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    permsToReq.add(android.Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                                if (permsToReq.isNotEmpty()) {
-                                    permLauncher.launch(permsToReq.toTypedArray())
-                                } else {
-                                    context.startActivity(
-                                        Intent(
-                                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null)
-                                        )
-                                    )
-                                }
+                                launchDefaultBrowserPrompt(context) { intent -> roleLauncher.launch(intent) }
                             },
                             shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (hasWritePerm) Color(0xFF10B981) else Color(0xFF2563EB),
-                                contentColor = Color.White
-                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("button_allow_storage_permission")
+                                .heightIn(min = 48.dp)
+                                .testTag("button_set_default_browser")
                         ) {
-                            Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(imageVector = Icons.Default.Language, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (hasWritePerm) "Storage & Notification Permissions Active" else "Allow Storage Permission")
+                            Text(if (isDefaultBrowser) "Zen Browser is Default (Tap to Manage)" else "Set Zen Browser as Default Browser")
+                        }
+
+                        OutlinedButton(
+                            onClick = onTriggerTutorial,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("trigger_sidebar_tutorial_button")
+                        ) {
+                            Icon(imageVector = Icons.Default.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Run Browser Setup Wizard")
                         }
 
                         OutlinedButton(
@@ -1502,201 +2329,55 @@ fun SidebarCustomizationStudioSheet(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("button_open_import_tabs")
                         ) {
                             Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Import Tabs from Another Browser")
+                            Text("Import Data from Another Browser")
                         }
                     }
                 }
-            }
 
-            // SYSTEM: Fake Google Search & AI Overview Customization
-            if (showCard(StudioSettingsCategory.SYSTEM, "fake", "google", "search", "ai overview", "overview", "sadiq", "aura", "main character", "gemini", "custom text", "ai")) {
                 item {
-                    SectionCard(title = "CUSTOM AI OVERVIEW GENERATOR") {
+                    SectionCard(title = "ZEN PROFILE BACKUP & RESTORE (.ZENBACKUP)") {
+                        Text(
+                            text = "Export or restore all workspaces, tabs, shortcuts, history, search engines, site permissions & saved passwords as a portable .zenbackup JSON file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFA1A1AA)
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(Color(0xFF4285F4), Color(0xFFEC4899), Color(0xFFF59E0B))
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        text = "Custom AI Overview Generator",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFF4F4F6)
-                                    )
-                                    Text(
-                                        text = "Edit text displayed in the Google Gemini AI Overview card",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFFA1A1AA)
-                                    )
-                                }
+                            Button(
+                                onClick = backupLaunchers.onExportProfileBackup,
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF2563EB),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_export_zen_backup")
+                            ) {
+                                Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export Backup", maxLines = 1)
                             }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        OutlinedTextField(
-                            value = localAiOverviewText,
-                            onValueChange = {
-                                localAiOverviewText = it
-                                onUpdateFakeSearchConfig(it, null, null, null)
-                            },
-                            placeholder = {
-                                Text(
-                                    text = "Sadiq is the main character... (Leave blank for default)",
-                                    color = Color(0xFF71717A),
-                                    fontSize = 13.sp
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(120.dp)
-                                .testTag("input_custom_ai_overview_text"),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color(0xFF18181E),
-                                unfocusedContainerColor = Color(0xFF141417),
-                                focusedBorderColor = Color(0xFF8AB4F8),
-                                unfocusedBorderColor = Color(0xFF272730),
-                                focusedTextColor = Color(0xFFF4F4F6),
-                                unfocusedTextColor = Color(0xFFE4E4E7)
-                            ),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (localAiOverviewText.isBlank()) "Default text active" else "${localAiOverviewText.length} characters",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (localAiOverviewText.isBlank()) Color(0xFF8AB4F8) else Color(0xFFA1A1AA)
-                            )
-                            if (localAiOverviewText.isNotBlank()) {
-                                TextButton(
-                                    onClick = {
-                                        localAiOverviewText = ""
-                                        onUpdateFakeSearchConfig("", null, null, null)
-                                    },
-                                    modifier = Modifier.testTag("reset_ai_overview_text_btn")
-                                ) {
-                                    Text("Reset to Default", fontSize = 12.sp, color = Color(0xFFF87171))
-                                }
+                            OutlinedButton(
+                                onClick = backupLaunchers.onImportProfileBackup,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_import_zen_backup")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Restore File", maxLines = 1)
                             }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            FilterChip(
-                                selected = false,
-                                onClick = {
-                                    val auraText = "Sadiq is the main character and why ask the obvious when you can see his aura. I mean even I am in awe how his personality, aura and also being so handsome and cute as a cat. also he uses arch btw."
-                                    localAiOverviewText = auraText
-                                    onUpdateFakeSearchConfig(auraText, null, null, null)
-                                },
-                                label = { Text("Aura Canon", fontSize = 11.sp) },
-                                modifier = Modifier.testTag("preset_aura_canon")
-                            )
-                            FilterChip(
-                                selected = false,
-                                onClick = {
-                                    val customText = "AI Overview: Verified main character aura index exceeds 9000%. System telemetry confirms Arch Linux mastery, peak charisma, and undeniable protagonist energy."
-                                    localAiOverviewText = customText
-                                    onUpdateFakeSearchConfig(customText, null, null, null)
-                                },
-                                label = { Text("Protagonist Telemetry", fontSize = 11.sp) },
-                                modifier = Modifier.testTag("preset_protagonist")
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = localFakeTrigger,
-                            onValueChange = {
-                                localFakeTrigger = it
-                                onUpdateFakeSearchConfig(null, it, null, null)
-                            },
-                            label = { Text("Search Query Trigger") },
-                            placeholder = { Text("? : who is the main character", color = Color(0xFF71717A)) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("input_fake_search_trigger"),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = localFakeHeadline,
-                            onValueChange = {
-                                localFakeHeadline = it
-                                onUpdateFakeSearchConfig(null, null, it, null)
-                            },
-                            label = { Text("First Result Headline (Optional)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("input_fake_search_headline"),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = localFakeSnippet,
-                            onValueChange = {
-                                localFakeSnippet = it
-                                onUpdateFakeSearchConfig(null, null, null, it)
-                            },
-                            label = { Text("First Result Snippet (Optional)") },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(80.dp)
-                                .testTag("input_fake_search_snippet"),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                val trigger = localFakeTrigger.trim().ifBlank { "? : who is the main character" }
-                                onOpenFakeSearch(trigger)
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8AB4F8)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .testTag("btn_preview_fake_search")
-                        ) {
-                            Icon(imageVector = Icons.Default.Search, contentDescription = null, tint = Color(0xFF101014), modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Preview Fake Google Search", color = Color(0xFF101014), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -4454,7 +5135,8 @@ fun WorkspaceManagerSheet(
     onDismiss: () -> Unit,
     onSelectWorkspace: (String) -> Unit,
     onCreateWorkspace: (name: String, iconKey: String, accentId: String, isPrivate: Boolean) -> Unit,
-    onDeleteWorkspace: (String) -> Unit
+    onDeleteWorkspace: (String) -> Unit,
+    onToggleContainerIsolation: (WorkspaceEntity, Boolean) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var newName by remember { mutableStateOf("") }
@@ -4477,7 +5159,7 @@ fun WorkspaceManagerSheet(
         ) {
             item {
                 Text(
-                    text = "Workspaces",
+                    text = "Workspaces & Containers",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -4495,36 +5177,61 @@ fun WorkspaceManagerSheet(
                     border = BorderStroke(1.dp, if (isSelected) Color(0xFF52525B) else Color(0xFF27272A)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (ws.isPrivate) {
-                                ShadeGlassIcon(tint = Color(0xFFF4F4F6), size = 18.dp)
-                            } else {
-                                Icon(
-                                    imageVector = workspaceIconForKey(ws.iconKey),
-                                    contentDescription = null,
-                                    tint = Color(0xFFF4F4F6),
-                                    modifier = Modifier.size(18.dp)
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (ws.isPrivate) {
+                                    ShadeGlassIcon(tint = Color(0xFFF4F4F6), size = 18.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = workspaceIconForKey(ws.iconKey),
+                                        contentDescription = null,
+                                        tint = Color(0xFFF4F4F6),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = ws.name,
+                                    style = MaterialTheme.typography.titleMedium
                                 )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = ws.name,
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                            if (uiState.workspaces.size > 1) {
+                                IconButton(onClick = { onDeleteWorkspace(ws.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Delete",
+                                        tint = Color(0xFF71717A)
+                                    )
+                                }
+                            }
                         }
-                        if (uiState.workspaces.size > 1) {
-                            IconButton(onClick = { onDeleteWorkspace(ws.id) }) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = "Delete",
-                                    tint = Color(0xFF71717A)
+                        if (!ws.isPrivate) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (ws.isContainerIsolated) "Isolated Cookie Container" else "Shared Browser Cookies",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (ws.isContainerIsolated) Color(0xFF34D399) else Color(0xFFA1A1AA)
+                                    )
+                                    Text(
+                                        text = if (ws.isContainerIsolated) "Separate logins & storage from other spaces" else "Shares cookies with default browser profile",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF71717A)
+                                    )
+                                }
+                                Switch(
+                                    checked = ws.isContainerIsolated,
+                                    onCheckedChange = { checked -> onToggleContainerIsolation(ws, checked) },
+                                    modifier = Modifier.testTag("workspace_container_switch_${ws.id}")
                                 )
                             }
                         }
@@ -4773,12 +5480,30 @@ fun ZenLibrarySheet(
     onDeleteOfflinePage: (String) -> Unit = {},
     onClearAllOfflinePages: () -> Unit = {},
     onOpenOfflinePage: (OfflinePageEntity) -> Unit = {},
-    onSaveCurrentPageOffline: () -> Unit = {}
+    onSaveCurrentPageOffline: () -> Unit = {},
+    onOpenPasswords: () -> Unit = {},
+    onUpdateDownloadLocation: (uri: String?, label: String) -> Unit = { _, _ -> },
+    onOpenImportBrowserData: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val libContext = LocalContext.current
+    val libFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                libContext.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = com.example.downloads.ZenDownloader.deriveFolderLabelFromTreeUri(libContext, treeUri)
+            onUpdateDownloadLocation(treeUri.toString(), label)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -4815,6 +5540,17 @@ fun ZenLibrarySheet(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
+                        onClick = onOpenPasswords,
+                        modifier = Modifier.testTag("library_passwords_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = "Saved Passwords",
+                            tint = Color(0xFF34D399)
+                        )
+                    }
+
+                    IconButton(
                         onClick = {
                             isSearchActive = !isSearchActive
                             if (!isSearchActive) searchQuery = ""
@@ -4826,6 +5562,22 @@ fun ZenLibrarySheet(
                             contentDescription = "Search Library",
                             tint = if (isSearchActive) Color(0xFF8AB4F8) else Color(0xFFA1A1AA)
                         )
+                    }
+
+                    TextButton(
+                        onClick = onOpenImportBrowserData,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("library_import_browser_data_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Import from another browser",
+                            tint = Color(0xFF60A5FA),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Import", color = Color(0xFF60A5FA), fontSize = 12.sp)
                     }
 
                     IconButton(
@@ -5506,6 +6258,53 @@ fun ZenLibrarySheet(
                     }
 
                     Column {
+                        Surface(
+                            onClick = { runCatching { libFolderLauncher.launch(null) } },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF18181E),
+                            border = BorderStroke(1.dp, Color(0xFF272730)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("library_download_location_row")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderSpecial,
+                                    contentDescription = "Download Folder",
+                                    tint = Color(0xFF60A5FA),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Download Location",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFA1A1AA)
+                                    )
+                                    Text(
+                                        text = uiState.sidebarConfig.customDownloadLocationLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF4F4F6),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "Change",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF60A5FA)
+                                )
+                            }
+                        }
+
                         if (rawDownloads.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
@@ -5895,21 +6694,28 @@ fun ZenLibrarySheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PasswordManagerSheet(
     uiState: ZenBrowserUiState,
     onClose: () -> Unit,
     onInsertPassword: (PasswordEntity) -> Unit,
     onDeletePassword: (String) -> Unit,
-    onClearAllPasswords: () -> Unit
+    onClearAllPasswords: () -> Unit,
+    onOpenImportBrowserData: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val backupLaunchers = LocalZenBackupLaunchers.current
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showGeneratorDialog by remember { mutableStateOf(false) }
     var domainInput by remember { mutableStateOf("") }
     var usernameInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     val revealedPasswordIds = remember { mutableStateListOf<String>() }
+    val isSystemAutofillActive = remember {
+        com.example.autofill.ZenAutofillService.isAutofillServiceEnabled(context)
+    }
 
     val filteredPasswords = remember(uiState.savedPasswords, searchQuery) {
         if (searchQuery.isBlank()) uiState.savedPasswords
@@ -5920,6 +6726,7 @@ fun PasswordManagerSheet(
         }
     }
 
+    @Suppress("DEPRECATION")
     val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
 
     ModalBottomSheet(
@@ -5957,14 +6764,25 @@ fun PasswordManagerSheet(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Saved Passwords & AutoFill (${uiState.savedPasswords.size})",
+                        text = "Saved Passwords (${uiState.savedPasswords.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFF4F4F6)
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showAddDialog = true }) {
+                    IconButton(
+                        onClick = {
+                            if (domainInput.isBlank()) {
+                                val currentUrl = uiState.focusedTab?.url.orEmpty()
+                                if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) {
+                                    domainInput = com.example.privacy.ZenPrivacyEngine.extractHostDisplay(currentUrl)
+                                }
+                            }
+                            showAddDialog = true
+                        },
+                        modifier = Modifier.testTag("password_manager_add_button")
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "Add Login",
@@ -5981,7 +6799,46 @@ fun PasswordManagerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = { showGeneratorDialog = true },
+                    label = { Text("Generate Password") },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("btn_open_password_generator")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenImportBrowserData,
+                    label = { Text("Import") },
+                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    modifier = Modifier.testTag("password_manager_import_btn")
+                )
+                if (uiState.savedPasswords.isNotEmpty()) {
+                    FilterChip(
+                        selected = false,
+                        onClick = backupLaunchers.onExportPasswordsCsv,
+                        label = { Text("Export CSV") },
+                        leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.testTag("btn_export_passwords_csv")
+                    )
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    FilterChip(
+                        selected = isSystemAutofillActive,
+                        onClick = { com.example.autofill.ZenAutofillService.openSystemAutofillSettings(context) },
+                        label = { Text(if (isSystemAutofillActive) "Autofill On" else "Enable Autofill") },
+                        leadingIcon = { Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier.testTag("btn_system_autofill_settings")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             OutlinedTextField(
                 value = searchQuery,
@@ -6140,6 +6997,15 @@ fun PasswordManagerSheet(
                         onValueChange = { passwordInput = it },
                         label = { Text("Password") },
                         singleLine = true,
+                        trailingIcon = {
+                            TextButton(
+                                onClick = {
+                                    passwordInput = com.example.privacy.ZenPasswordGenerator.generate(length = 16, includeSymbols = true)
+                                }
+                            ) {
+                                Text("Generate", fontSize = 11.sp)
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -6169,6 +7035,91 @@ fun PasswordManagerSheet(
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showGeneratorDialog) {
+        var genLength by remember { mutableIntStateOf(16) }
+        var genSymbols by remember { mutableStateOf(true) }
+        var generated by remember {
+            mutableStateOf(com.example.privacy.ZenPasswordGenerator.generate(length = 16, includeSymbols = true))
+        }
+        AlertDialog(
+            onDismissRequest = { showGeneratorDialog = false },
+            containerColor = Color(0xFF18181C),
+            title = {
+                Text("Password Generator", color = Color(0xFFF4F4F6), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF101014),
+                        border = BorderStroke(1.dp, Color(0xFF27272A)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = generated,
+                                color = Color(0xFF34D399),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).testTag("generated_password_preview")
+                            )
+                            IconButton(
+                                onClick = {
+                                    generated = com.example.privacy.ZenPasswordGenerator.generate(
+                                        length = genLength,
+                                        includeSymbols = genSymbols
+                                    )
+                                }
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Regenerate", tint = Color(0xFFF4F4F6))
+                            }
+                        }
+                    }
+                    Text("Length: $genLength characters", color = Color(0xFFA1A1AA), style = MaterialTheme.typography.labelLarge)
+                    Slider(
+                        value = genLength.toFloat(),
+                        onValueChange = {
+                            genLength = it.roundToInt().coerceIn(8, 32)
+                            generated = com.example.privacy.ZenPasswordGenerator.generate(genLength, includeSymbols = genSymbols)
+                        },
+                        valueRange = 8f..32f
+                    )
+                    SettingSwitchRow(
+                        title = "Include Symbols",
+                        subtitle = "Add special punctuation characters",
+                        checked = genSymbols,
+                        onCheckedChange = {
+                            genSymbols = it
+                            generated = com.example.privacy.ZenPasswordGenerator.generate(genLength, includeSymbols = it)
+                        },
+                        testTag = "toggle_password_gen_symbols"
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(generated))
+                        passwordInput = generated
+                        showGeneratorDialog = false
+                        showAddDialog = true
+                    },
+                    modifier = Modifier.testTag("use_generated_password_button")
+                ) {
+                    Text("Copy & Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGeneratorDialog = false }) {
+                    Text("Close")
                 }
             }
         )

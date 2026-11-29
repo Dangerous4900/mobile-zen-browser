@@ -27,3 +27,6 @@
 -keepattributes JavascriptInterface
 # Room entities / DAOs are handled by Room's generated code; keep model classes for safety
 -keep class com.example.data.** { *; }
+# Shizuku UserService is instantiated by reflection in Shizuku's process
+-keep class com.example.importer.ZenShizukuUserService { *; }
+-keep class com.example.importer.IZenShizukuService** { *; }

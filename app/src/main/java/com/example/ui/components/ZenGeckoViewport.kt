@@ -87,6 +87,13 @@ fun ZenGeckoViewPort(
     onOpenInNewTab: (url: String, forceSwitch: Boolean?) -> Unit,
     onOpenSidebar: () -> Unit,
     onInstallExtensionFromAmo: (url: String, title: String?) -> Unit = { _, _ -> },
+    onLanguageDetected: (langCode: String, url: String) -> Unit = { _, _ -> },
+    onTranslationStatusChanged: (url: String, isTranslated: Boolean) -> Unit = { _, _ -> },
+    onPendingPasswordAttempt: (domain: String, url: String, username: String, password: String) -> Unit = { _, _, _, _ -> },
+    onSavePasswordCandidate: (domain: String, url: String, username: String, password: String) -> Unit = { _, _, _, _ -> },
+    onPasswordFieldDetected: (domain: String, url: String) -> Unit = { _, _ -> },
+    onSecurityChanged: (com.example.gecko.TabSecuritySnapshot) -> Unit = {},
+    onArticleTextForTts: (title: String, text: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -94,13 +101,24 @@ fun ZenGeckoViewPort(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val isDesktop = uiState.desktopModeTabIds.contains(tab.id)
+    val currentOnLanguageDetected by rememberUpdatedState(onLanguageDetected)
+    val currentOnTranslationStatusChanged by rememberUpdatedState(onTranslationStatusChanged)
+    val currentOnPendingPasswordAttempt by rememberUpdatedState(onPendingPasswordAttempt)
+    val currentOnSavePasswordCandidate by rememberUpdatedState(onSavePasswordCandidate)
+    val currentOnPasswordFieldDetected by rememberUpdatedState(onPasswordFieldDetected)
+    val currentOnSecurityChanged by rememberUpdatedState(onSecurityChanged)
+    val currentOnArticleTextForTts by rememberUpdatedState(onArticleTextForTts)
 
     val geckoSession = remember(tab.id) {
+        val ws = uiState.workspaces.find { it.id == tab.workspaceId } ?: uiState.activeWorkspace
+        val isPrivateSession = tab.isPrivate || (ws?.isPrivate == true)
+        val containerId = if (isPrivateSession) null else ws?.effectiveContainerId()
         ZenGeckoManager.getOrCreateSession(
             context = context,
             tabId = tab.id,
-            isPrivate = tab.isPrivate || (uiState.activeWorkspace?.isPrivate == true),
-            isDesktop = isDesktop
+            isPrivate = isPrivateSession,
+            isDesktop = isDesktop,
+            containerId = containerId
         )
     }
 
@@ -191,6 +209,34 @@ fun ZenGeckoViewPort(
 
                 override fun onInstallAmoExtension(url: String, title: String?) {
                     onInstallExtensionFromAmo(url, title)
+                }
+
+                override fun onLanguageDetected(langCode: String, url: String) {
+                    currentOnLanguageDetected(langCode, url)
+                }
+
+                override fun onTranslationStatusChanged(url: String, isTranslated: Boolean) {
+                    currentOnTranslationStatusChanged(url, isTranslated)
+                }
+
+                override fun onPendingPasswordAttempt(domain: String, url: String, username: String, password: String) {
+                    currentOnPendingPasswordAttempt(domain, url, username, password)
+                }
+
+                override fun onSavePasswordCandidate(domain: String, url: String, username: String, password: String) {
+                    currentOnSavePasswordCandidate(domain, url, username, password)
+                }
+
+                override fun onPasswordFieldDetected(domain: String, url: String) {
+                    currentOnPasswordFieldDetected(domain, url)
+                }
+
+                override fun onSecurityChange(snapshot: com.example.gecko.TabSecuritySnapshot) {
+                    currentOnSecurityChanged(snapshot)
+                }
+
+                override fun onArticleTextForTts(title: String, text: String) {
+                    currentOnArticleTextForTts(title, text)
                 }
             }
         )

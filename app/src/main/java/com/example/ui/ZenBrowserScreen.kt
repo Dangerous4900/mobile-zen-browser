@@ -9,11 +9,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
@@ -59,19 +63,28 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PictureInPicture
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ViewSidebar
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,6 +98,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -95,7 +109,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -108,8 +124,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -126,13 +144,19 @@ import com.example.data.UrlBarPosition
 import com.example.privacy.ZenPrivacyEngine
 import com.example.ui.components.EssentialsManagerSheet
 import com.example.ui.components.FirefoxExtensionsSheet
+import com.example.ui.components.LocalZenBackupLaunchers
 import com.example.ui.components.PasswordManagerSheet
 import com.example.ui.components.PrivacyShieldSheet
 import com.example.ui.components.SearchEngineSettingsSheet
 import com.example.ui.components.ShadeGlassIcon
 import com.example.ui.components.SidebarCustomizationStudioSheet
+import com.example.ui.components.ZenActiveWebPromptHost
 import com.example.ui.components.ZenExtensionFloatingPopup
 import com.example.ui.components.ZenExtensionsMenuPopup
+import com.example.ui.components.ZenQrScannerDialog
+import com.example.ui.components.ZenReaderToolbar
+import com.example.ui.components.ZenShareAndExportSheet
+import com.example.ui.components.ZenSiteInfoSheet
 import com.example.ui.components.SidebarLayoutEditorSheet
 import com.example.ui.components.SplitTabPickerSheet
 import com.example.ui.components.StartPageCustomizerSheet
@@ -150,8 +174,10 @@ import com.example.ui.components.ZenImportTabsDialog
 import com.example.data.PasswordEntity
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlin.coroutines.resume
 
 private fun captureWindowBitmap(
@@ -260,6 +286,90 @@ private suspend fun captureWindowWithSurfacesOrNull(view: android.view.View): an
     canvas.drawBitmap(windowBmp, 0f, 0f, null)
     windowBmp.recycle()
     return result
+}
+
+private suspend fun copySurfaceViewScaledOrNull(
+    sv: android.view.SurfaceView,
+    dstW: Int,
+    dstH: Int
+): android.graphics.Bitmap? {
+    if (dstW <= 0 || dstH <= 0 || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return null
+    return kotlinx.coroutines.withTimeoutOrNull(450L) {
+        kotlinx.coroutines.suspendCancellableCoroutine<android.graphics.Bitmap?> { cont ->
+            val bmp = android.graphics.Bitmap.createBitmap(dstW, dstH, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                android.view.PixelCopy.request(
+                    sv,
+                    bmp,
+                    { result ->
+                        if (result == android.view.PixelCopy.SUCCESS) {
+                            if (cont.isActive) cont.resume(bmp) else bmp.recycle()
+                        } else {
+                            bmp.recycle()
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    },
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                )
+            } catch (_: Throwable) {
+                bmp.recycle()
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+}
+
+/**
+ * Captures ONLY visible full-size SurfaceViews (e.g. GeckoView webpages & playing HTML5 video)
+ * at quarter resolution into a ZenBackdropSnapshot without copying Compose overlays (such as the
+ * open Side Panel itself), preventing recursive smearing during Continuous Blur updates.
+ */
+private suspend fun captureLiveSurfaceBackdropSnapshotOrNull(
+    rootView: android.view.View,
+    baseSnapshot: com.example.ui.blur.ZenBackdropSnapshot?
+): com.example.ui.blur.ZenBackdropSnapshot? {
+    val rw = rootView.width
+    val rh = rootView.height
+    if (rw <= 0 || rh <= 0) return null
+    val surfaces = ArrayList<android.view.SurfaceView>()
+        .also { collectSurfaceViews(rootView, it) }
+        .filter { it.width > 24 && it.height > 24 && it.isShown && it.holder.surface.isValid }
+    if (surfaces.isEmpty()) return null
+
+    val dstW = (rw / 4).coerceAtLeast(16)
+    val dstH = (rh / 4).coerceAtLeast(16)
+    val composite = android.graphics.Bitmap.createBitmap(dstW, dstH, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(composite)
+    val baseBmp = baseSnapshot?.bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    if (baseBmp != null) {
+        canvas.drawBitmap(
+            baseBmp,
+            null,
+            android.graphics.Rect(0, 0, dstW, dstH),
+            null
+        )
+    } else {
+        canvas.drawColor(android.graphics.Color.rgb(14, 14, 18))
+    }
+
+    val loc = IntArray(2)
+    var copiedAny = false
+    for (sv in surfaces) {
+        val svDstW = ((sv.width * dstW.toFloat()) / rw).roundToInt().coerceAtLeast(16)
+        val svDstH = ((sv.height * dstH.toFloat()) / rh).roundToInt().coerceAtLeast(16)
+        val surfBmp = copySurfaceViewScaledOrNull(sv, svDstW, svDstH) ?: continue
+        sv.getLocationInWindow(loc)
+        val dx = (loc[0] * dstW.toFloat()) / rw
+        val dy = (loc[1] * dstH.toFloat()) / rh
+        canvas.drawBitmap(surfBmp, dx, dy, null)
+        surfBmp.recycle()
+        copiedAny = true
+    }
+    if (!copiedAny) {
+        composite.recycle()
+        return null
+    }
+    return com.example.ui.blur.ZenBackdropSnapshot(composite, rw, rh)
 }
 
 private fun captureViaViewDraw(
@@ -440,6 +550,7 @@ fun ZenBrowserScreen(
             com.example.ui.components.ZenContextMenu(
                 info = info,
                 onOpenInNewTab = { viewModel.openLinkInNewTab(it, forceSwitch = false) },
+                onOpenAtAGlance = { viewModel.openGlance(it) },
                 onDownload = { com.example.gecko.ZenGeckoManager.downloadUrl(it) },
                 onShare = { url ->
                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -879,6 +990,62 @@ fun ZenBrowserScreen(
             softwareBlurredBackdrop = blurred.asImageBitmap()
         }
 
+        // Real-time Continuous Blur loop (always enabled while blur > 0):
+        // continuously copy only the underlying GeckoView / video SurfaceView(s) (never capturing the open sidebar)
+        // so playing videos and live pages update blurred in real time behind the Side Panel.
+        val latestBlurIntensity by androidx.compose.runtime.rememberUpdatedState(sidebarCfg.glassBlurIntensity)
+        val latestBackdropSnapshot by androidx.compose.runtime.rememberUpdatedState(backdropSnapshot)
+        LaunchedEffect(
+            blurEnabled,
+            uiState.isSidebarOpen,
+            sidebarPinnedOpen,
+            uiState.isInPictureInPictureMode,
+            uiState.focusedTab?.id,
+            uiState.focusedTab?.url
+        ) {
+            if (!blurEnabled || uiState.isInPictureInPictureMode) {
+                return@LaunchedEffect
+            }
+            if (!uiState.isSidebarOpen && !sidebarPinnedOpen) {
+                return@LaunchedEffect
+            }
+            delay(140L)
+            while (currentCoroutineContext().isActive) {
+                val sigmaPx = (latestBlurIntensity * 36f * density.density).coerceAtLeast(1f)
+                val liveSurfaceSnap = captureLiveSurfaceBackdropSnapshotOrNull(
+                    localView.rootView,
+                    latestBackdropSnapshot
+                )
+                if (liveSurfaceSnap != null) {
+                    val blurred = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        com.example.ui.blur.ZenBackdropBlur.blur(liveSurfaceSnap, sigmaPx)
+                    }
+                    liveSurfaceSnap.bitmap.recycle()
+                    softwareBlurredBackdrop = blurred.asImageBitmap()
+                } else {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        // On Compose-only pages (e.g. zen://home), clearing softwareBlurredBackdrop lets
+                        // ZenSidebarPanel render live hardware RenderEffect blur over viewportGraphicsLayer at 60fps.
+                        softwareBlurredBackdrop = null
+                    } else {
+                        val layerBmp = runCatching {
+                            viewportGraphicsLayer.toImageBitmap().asAndroidBitmap()
+                        }.getOrNull()
+                        if (layerBmp != null && layerBmp.width > 0 && layerBmp.height > 0) {
+                            val blurred = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                val snap = com.example.ui.blur.ZenBackdropBlur.toSnapshot(layerBmp)
+                                com.example.ui.blur.ZenBackdropBlur.blur(snap, sigmaPx).also {
+                                    snap.bitmap.recycle()
+                                }
+                            }
+                            softwareBlurredBackdrop = blurred.asImageBitmap()
+                        }
+                    }
+                }
+                delay(55L)
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -890,6 +1057,7 @@ fun ZenBrowserScreen(
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onSelectTab = viewModel::selectTab,
                     onCreateNewTab = viewModel::onNewTabButtonClicked,
+                    onNewTabWithSearchOption = viewModel::onNewTabWithSearchOption,
                     onNewTabSwipeGesture = viewModel::handleNewTabSwipeGesture,
                     onTabSwipeGesture = viewModel::performTabSwipeAction,
                     onUnloadTab = viewModel::unloadTab,
@@ -964,6 +1132,28 @@ fun ZenBrowserScreen(
                     onToggleAiSidePanel = viewModel::toggleAiSidePanel,
                     onSelectAiProvider = viewModel::selectAiProvider,
                     onCloseAiSidePanel = { viewModel.setAiSidePanelOpen(false) },
+                    onTranslatePage = viewModel::translateFocusedTab,
+                    onOpenMediaInGlance = {
+                        val mediaUrl = uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId }?.url
+                            ?: uiState.focusedTab?.url
+                        viewModel.openGlance(mediaUrl)
+                    },
+                    onSetTabFolder = viewModel::setTabFolder,
+                    onShareFocusedTab = {
+                        val focused = uiState.focusedTab
+                        val u = focused?.url.orEmpty()
+                        if (u.isNotBlank() && u != "zen://home") {
+                            viewModel.openShareSheet(u, focused?.title ?: "")
+                        }
+                    },
+                    onOpenQrScanner = {
+                        viewModel.setSidebarOpen(false)
+                        viewModel.setQrScannerVisible(true)
+                    },
+                    onOpenSiteInfo = {
+                        viewModel.setSidebarOpen(false)
+                        viewModel.setSiteInfoSheetVisible(true)
+                    },
                     viewportGraphicsLayer = viewportGraphicsLayer,
                     softwareBlurredBackdrop = softwareBlurredBackdrop
                 )
@@ -982,6 +1172,8 @@ fun ZenBrowserScreen(
             ) {
                 // Top Toolbar (when configured to Top)
                 if (!uiState.isInPictureInPictureMode && !uiState.isCompactFullscreen && sidebarCfg.urlBarPosition == UrlBarPosition.TOP) {
+                    @Suppress("DEPRECATION")
+                    val clipboardMgr = androidx.compose.ui.platform.LocalClipboardManager.current
                     FirefoxToolbar(
                         uiState = uiState,
                         isTopBar = true,
@@ -993,6 +1185,11 @@ fun ZenBrowserScreen(
                             viewModel.clearSearchSuggestions()
                             viewModel.navigateFocusedTab(url)
                         },
+                        onSelectOpenTab = viewModel::selectTab,
+                        onCopyCalculatorResult = { res ->
+                            clipboardMgr.setText(androidx.compose.ui.text.AnnotatedString(res))
+                            viewModel.showBanner("Copied: $res")
+                        },
                         onGoBack = { performGoBack() },
                         onGoForward = { activeController.goForward() },
                         canGoBack = activeController.canGoBack() || uiState.canGoBack,
@@ -1000,6 +1197,16 @@ fun ZenBrowserScreen(
                         onReload = { activeController.reload() },
                         onGoHome = { viewModel.navigateFocusedTab("zen://home") },
                         onOpenPrivacy = { viewModel.openSheet(ActiveModalSheet.PRIVACY_SHIELD) },
+                        onOpenSiteInfo = { viewModel.setSiteInfoSheetVisible(true) },
+                        onOpenShareSheet = {
+                            val focused = uiState.focusedTab
+                            val u = focused?.url.orEmpty()
+                            if (u.isNotBlank() && u != "zen://home") {
+                                viewModel.openShareSheet(u, focused?.title ?: "")
+                            }
+                        },
+                        onOpenQrScanner = { viewModel.setQrScannerVisible(true) },
+                        onSwipeSwitchTab = { next -> viewModel.switchToAdjacentTab(next) },
                         onOpenExtensions = { showExtensionsMenuPopup = true },
                         onOpenExtensionPopup = { ext ->
                             activeExtensionPopup = ext
@@ -1034,10 +1241,16 @@ fun ZenBrowserScreen(
                 AnimatedVisibility(visible = uiState.isFindInPageVisible) {
                     FindInPageBar(
                         query = uiState.findInPageQuery,
+                        currentMatch = uiState.findInPageCurrent,
+                        totalMatches = uiState.findInPageTotal,
+                        matchCase = uiState.findInPageMatchCase,
                         onQueryChange = {
                             viewModel.updateFindInPageQuery(it)
                             activeController.findInPage(it)
                         },
+                        onStepBackward = { viewModel.stepFindInPage(backward = true) },
+                        onStepForward = { viewModel.stepFindInPage(backward = false) },
+                        onToggleMatchCase = viewModel::toggleFindInPageMatchCase,
                         onClose = { viewModel.toggleFindInPage(false) }
                     )
                 }
@@ -1166,7 +1379,11 @@ fun ZenBrowserScreen(
                                             onGetTabHistoryEntries = viewModel::getTabHistoryEntries,
                                             onOpenSidebar = if (uiState.isInPictureInPictureMode) ({}) else ({ viewModel.setSidebarOpen(true) }),
                                             onSavePassword = viewModel::insertPassword,
-                                            onStartAdmDownloadRequest = { activeAdmRequest = it }
+                                            onPendingPasswordAttempt = viewModel::onPendingLoginSubmit,
+                                            onSavePasswordCandidate = viewModel::onLoginSuccessConfirmed,
+                                            onStartAdmDownloadRequest = { activeAdmRequest = it },
+                                            onSecurityChanged = viewModel::onTabSecurityChanged,
+                                            onArticleTextForTts = viewModel::onArticleTextForTts
                                         )
                                     }
                                 }
@@ -1237,7 +1454,11 @@ fun ZenBrowserScreen(
                                             onGetTabHistoryEntries = viewModel::getTabHistoryEntries,
                                             onOpenSidebar = if (uiState.isInPictureInPictureMode) ({}) else ({ viewModel.setSidebarOpen(true) }),
                                             onSavePassword = viewModel::insertPassword,
-                                            onStartAdmDownloadRequest = { activeAdmRequest = it }
+                                            onPendingPasswordAttempt = viewModel::onPendingLoginSubmit,
+                                            onSavePasswordCandidate = viewModel::onLoginSuccessConfirmed,
+                                            onStartAdmDownloadRequest = { activeAdmRequest = it },
+                                            onSecurityChanged = viewModel::onTabSecurityChanged,
+                                            onArticleTextForTts = viewModel::onArticleTextForTts
                                         )
                                     }
                                 }
@@ -1280,7 +1501,11 @@ fun ZenBrowserScreen(
                                     onGetTabHistoryEntries = viewModel::getTabHistoryEntries,
                                     onOpenSidebar = if (uiState.isInPictureInPictureMode) ({}) else ({ viewModel.setSidebarOpen(true) }),
                                     onSavePassword = viewModel::insertPassword,
-                                    onStartAdmDownloadRequest = { activeAdmRequest = it }
+                                    onPendingPasswordAttempt = viewModel::onPendingLoginSubmit,
+                                    onSavePasswordCandidate = viewModel::onLoginSuccessConfirmed,
+                                    onStartAdmDownloadRequest = { activeAdmRequest = it },
+                                    onSecurityChanged = viewModel::onTabSecurityChanged,
+                                    onArticleTextForTts = viewModel::onArticleTextForTts
                                 )
                             }
                         }
@@ -1343,6 +1568,8 @@ fun ZenBrowserScreen(
 
                 // Bottom Toolbar (Default)
                 if (!uiState.isInPictureInPictureMode && !uiState.isCompactFullscreen && sidebarCfg.urlBarPosition == UrlBarPosition.BOTTOM) {
+                    @Suppress("DEPRECATION")
+                    val clipboardMgr = androidx.compose.ui.platform.LocalClipboardManager.current
                     FirefoxToolbar(
                         uiState = uiState,
                         isTopBar = false,
@@ -1354,6 +1581,11 @@ fun ZenBrowserScreen(
                             viewModel.clearSearchSuggestions()
                             viewModel.navigateFocusedTab(url)
                         },
+                        onSelectOpenTab = viewModel::selectTab,
+                        onCopyCalculatorResult = { res ->
+                            clipboardMgr.setText(androidx.compose.ui.text.AnnotatedString(res))
+                            viewModel.showBanner("Copied: $res")
+                        },
                         onGoBack = { performGoBack() },
                         onGoForward = { activeController.goForward() },
                         canGoBack = activeController.canGoBack() || uiState.canGoBack,
@@ -1361,6 +1593,16 @@ fun ZenBrowserScreen(
                         onReload = { activeController.reload() },
                         onGoHome = { viewModel.navigateFocusedTab("zen://home") },
                         onOpenPrivacy = { viewModel.openSheet(ActiveModalSheet.PRIVACY_SHIELD) },
+                        onOpenSiteInfo = { viewModel.setSiteInfoSheetVisible(true) },
+                        onOpenShareSheet = {
+                            val focused = uiState.focusedTab
+                            val u = focused?.url.orEmpty()
+                            if (u.isNotBlank() && u != "zen://home") {
+                                viewModel.openShareSheet(u, focused?.title ?: "")
+                            }
+                        },
+                        onOpenQrScanner = { viewModel.setQrScannerVisible(true) },
+                        onSwipeSwitchTab = { next -> viewModel.switchToAdjacentTab(next) },
                         onOpenExtensions = { showExtensionsMenuPopup = true },
                         onOpenExtensionPopup = { ext ->
                             activeExtensionPopup = ext
@@ -1380,6 +1622,7 @@ fun ZenBrowserScreen(
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onSelectTab = viewModel::selectTab,
                     onCreateNewTab = viewModel::onNewTabButtonClicked,
+                    onNewTabWithSearchOption = viewModel::onNewTabWithSearchOption,
                     onNewTabSwipeGesture = viewModel::handleNewTabSwipeGesture,
                     onTabSwipeGesture = viewModel::performTabSwipeAction,
                     onUnloadTab = viewModel::unloadTab,
@@ -1454,6 +1697,28 @@ fun ZenBrowserScreen(
                     onToggleAiSidePanel = viewModel::toggleAiSidePanel,
                     onSelectAiProvider = viewModel::selectAiProvider,
                     onCloseAiSidePanel = { viewModel.setAiSidePanelOpen(false) },
+                    onTranslatePage = viewModel::translateFocusedTab,
+                    onOpenMediaInGlance = {
+                        val mediaUrl = uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId }?.url
+                            ?: uiState.focusedTab?.url
+                        viewModel.openGlance(mediaUrl)
+                    },
+                    onSetTabFolder = viewModel::setTabFolder,
+                    onShareFocusedTab = {
+                        val focused = uiState.focusedTab
+                        val u = focused?.url.orEmpty()
+                        if (u.isNotBlank() && u != "zen://home") {
+                            viewModel.openShareSheet(u, focused?.title ?: "")
+                        }
+                    },
+                    onOpenQrScanner = {
+                        viewModel.setSidebarOpen(false)
+                        viewModel.setQrScannerVisible(true)
+                    },
+                    onOpenSiteInfo = {
+                        viewModel.setSidebarOpen(false)
+                        viewModel.setSiteInfoSheetVisible(true)
+                    },
                     viewportGraphicsLayer = viewportGraphicsLayer,
                     softwareBlurredBackdrop = softwareBlurredBackdrop
                 )
@@ -1503,6 +1768,7 @@ fun ZenBrowserScreen(
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onSelectTab = viewModel::selectTab,
                     onCreateNewTab = viewModel::onNewTabButtonClicked,
+                    onNewTabWithSearchOption = viewModel::onNewTabWithSearchOption,
                     onNewTabSwipeGesture = viewModel::handleNewTabSwipeGesture,
                     onTabSwipeGesture = viewModel::performTabSwipeAction,
                     onUnloadTab = viewModel::unloadTab,
@@ -1577,6 +1843,28 @@ fun ZenBrowserScreen(
                     onToggleAiSidePanel = viewModel::toggleAiSidePanel,
                     onSelectAiProvider = viewModel::selectAiProvider,
                     onCloseAiSidePanel = { viewModel.setAiSidePanelOpen(false) },
+                    onTranslatePage = viewModel::translateFocusedTab,
+                    onOpenMediaInGlance = {
+                        val mediaUrl = uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId }?.url
+                            ?: uiState.focusedTab?.url
+                        viewModel.openGlance(mediaUrl)
+                    },
+                    onSetTabFolder = viewModel::setTabFolder,
+                    onShareFocusedTab = {
+                        val focused = uiState.focusedTab
+                        val u = focused?.url.orEmpty()
+                        if (u.isNotBlank() && u != "zen://home") {
+                            viewModel.openShareSheet(u, focused?.title ?: "")
+                        }
+                    },
+                    onOpenQrScanner = {
+                        viewModel.setSidebarOpen(false)
+                        viewModel.setQrScannerVisible(true)
+                    },
+                    onOpenSiteInfo = {
+                        viewModel.setSidebarOpen(false)
+                        viewModel.setSiteInfoSheetVisible(true)
+                    },
                     viewportGraphicsLayer = viewportGraphicsLayer,
                     softwareBlurredBackdrop = softwareBlurredBackdrop
                 )
@@ -1590,8 +1878,11 @@ fun ZenBrowserScreen(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
+            @Suppress("DEPRECATION")
+            val clipboardMgr = androidx.compose.ui.platform.LocalClipboardManager.current
             CenterTopSearchPopupOverlay(
-                isPrivate = uiState.isCurrentContextPrivate,
+                isPrivate = uiState.isOneTimePrivateSearch || uiState.isCurrentContextPrivate,
+                oneTimeEngineLabel = uiState.activeOneTimeSearchEngineLabel,
                 suggestions = uiState.searchSuggestions,
                 onFetchSuggestions = viewModel::fetchSearchSuggestions,
                 onClearSuggestions = viewModel::clearSearchSuggestions,
@@ -1599,6 +1890,22 @@ fun ZenBrowserScreen(
                     viewModel.clearSearchSuggestions()
                     viewModel.navigateFocusedTab(url)
                     viewModel.setCenterTopSearchPopupVisible(false)
+                },
+                onSelectOpenTab = { tabId ->
+                    viewModel.clearSearchSuggestions()
+                    viewModel.selectTab(tabId)
+                    viewModel.setCenterTopSearchPopupVisible(false)
+                },
+                onCopyCalculatorResult = { res ->
+                    clipboardMgr.setText(androidx.compose.ui.text.AnnotatedString(res))
+                    viewModel.clearSearchSuggestions()
+                    viewModel.setCenterTopSearchPopupVisible(false)
+                    viewModel.showBanner("Copied: $res")
+                },
+                onOpenQrScanner = {
+                    viewModel.clearSearchSuggestions()
+                    viewModel.setCenterTopSearchPopupVisible(false)
+                    viewModel.setQrScannerVisible(true)
                 },
                 onDismiss = {
                     viewModel.clearSearchSuggestions()
@@ -1664,6 +1971,293 @@ fun ZenBrowserScreen(
             }
         }
 
+        // Bottom "Opened in new tab" Switch Banner (5s auto-dismiss, Switch button, Cut X button, Swipe-to-dismiss)
+        val newTabPrompt = uiState.pendingNewTabSwitchPrompt
+        val isBottomToolbarShowing = !uiState.isInPictureInPictureMode &&
+            !uiState.isCompactFullscreen &&
+            sidebarCfg.urlBarPosition == UrlBarPosition.BOTTOM
+
+        AnimatedVisibility(
+            visible = newTabPrompt != null && !uiState.isInPictureInPictureMode,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (isBottomToolbarShowing) 66.dp else 16.dp
+                )
+        ) {
+            newTabPrompt?.let { prompt ->
+                LaunchedEffect(prompt.id) {
+                    delay(5000L)
+                    viewModel.dismissNewTabSwitchPrompt()
+                }
+
+                var dragOffsetPx by remember(prompt.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                val animatedDragOffsetPx by animateFloatAsState(
+                    targetValue = dragOffsetPx,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "newTabBannerSwipe"
+                )
+                val dismissThresholdPx = with(LocalDensity.current) { 80.dp.toPx() }
+                val swipeAlpha = (1f - (kotlin.math.abs(animatedDragOffsetPx) / (dismissThresholdPx * 1.4f)))
+                    .coerceIn(0.15f, 1f)
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF141418).copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, Color(0xFF3F3F46)),
+                    shadowElevation = 14.dp,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .offset { IntOffset(animatedDragOffsetPx.roundToInt(), 0) }
+                        .graphicsLayer { alpha = swipeAlpha }
+                        .pointerInput(prompt.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (kotlin.math.abs(dragOffsetPx) >= dismissThresholdPx) {
+                                        viewModel.dismissNewTabSwitchPrompt()
+                                    } else {
+                                        dragOffsetPx = 0f
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragOffsetPx = 0f
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetPx += dragAmount
+                                }
+                            )
+                        }
+                        .testTag("new_tab_switch_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Opened in new tab",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFF4F4F6),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = prompt.title.ifBlank { prompt.url },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFA1A1AA),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        androidx.compose.material3.TextButton(
+                            onClick = viewModel::switchToPromptedNewTab,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("new_tab_switch_action_button")
+                        ) {
+                            Text(
+                                text = "Switch",
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF60A5FA)
+                            )
+                        }
+                        IconButton(
+                            onClick = viewModel::dismissNewTabSwitchPrompt,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("new_tab_switch_dismiss_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss new tab banner",
+                                tint = Color(0xFFA1A1AA),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Global Save/Update Login Info Popup (shown only after login is confirmed successful)
+        val savePasswordPrompt = uiState.pendingSavePasswordPrompt
+        AnimatedVisibility(
+            visible = savePasswordPrompt != null && !uiState.isInPictureInPictureMode,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (isBottomToolbarShowing) 66.dp else 16.dp
+                )
+        ) {
+            savePasswordPrompt?.let { prompt ->
+                var revealPassword by remember(prompt.domain, prompt.username) { mutableStateOf(false) }
+                val isUpdatingExisting = remember(uiState.savedPasswords, prompt.domain, prompt.username) {
+                    val pd = prompt.domain.trim().lowercase()
+                    uiState.savedPasswords.any { saved ->
+                        val sd = saved.domain.trim().lowercase()
+                        (sd == pd || pd.endsWith(".$sd") || sd.endsWith(".$pd")) &&
+                            saved.username.equals(prompt.username.trim(), ignoreCase = true)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF141418).copy(alpha = 0.97f),
+                    border = BorderStroke(1.dp, Color(0xFF3F3F46)),
+                    shadowElevation = 16.dp,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .testTag("zen_save_password_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF1E293B),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Key,
+                                        contentDescription = "Save Login",
+                                        tint = Color(0xFF60A5FA),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isUpdatingExisting) "Update saved password?" else "Save login info?",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF4F4F6)
+                                )
+                                Text(
+                                    text = prompt.domain,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFA1A1AA),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::dismissSavePendingPassword,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("save_password_close_icon")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss save password prompt",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF1C1C22),
+                            border = BorderStroke(1.dp, Color(0xFF27272A)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (prompt.username.isNotBlank()) {
+                                        Text(
+                                            text = prompt.username,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color(0xFFF4F4F6),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = if (revealPassword) prompt.password else "•".repeat(prompt.password.length.coerceIn(6, 14)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFFA1A1AA),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { revealPassword = !revealPassword },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (revealPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (revealPassword) "Hide password" else "Show password",
+                                        tint = Color(0xFFA1A1AA),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.TextButton(
+                                onClick = viewModel::dismissSavePendingPassword,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("save_password_dismiss_button")
+                            ) {
+                                Text("Not Now", color = Color(0xFFA1A1AA))
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            androidx.compose.material3.Button(
+                                onClick = { viewModel.confirmSavePendingPassword() },
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF2563EB),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("save_password_confirm_button")
+                            ) {
+                                Text(if (isUpdatingExisting) "Update" else "Save", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         when (uiState.activeSheet) {
             ActiveModalSheet.SIDEBAR_STUDIO -> {
                 SidebarCustomizationStudioSheet(
@@ -1678,6 +2272,7 @@ fun ZenBrowserScreen(
                     onUpdateSingleToolbarNewTabBehavior = viewModel::updateSingleToolbarNewTabBehavior,
                     onUpdateHideStatusBarFullscreen = viewModel::updateHideStatusBarFullscreen,
                     onUpdateSidebarGlassAndColor = viewModel::updateSidebarGlassAndColor,
+                    onUpdateMinimalSidePanel = viewModel::updateMinimalSidePanel,
                     onUpdateGesturesAndSession = { right, left, newLeft, newRight, backSwipe, closePrivate, startup, hours ->
                         viewModel.updateGestureAndSessionConfig(
                             tabSwipeRight = right,
@@ -1720,7 +2315,19 @@ fun ZenBrowserScreen(
                     onSelectStartPageGradient = { gradientId ->
                         viewModel.updateStartPageAppearance(gradientId = gradientId)
                     },
+                    onUpdateHomeScreenStyle = { style ->
+                        viewModel.updateStartPageAppearance(homeScreenStyle = style)
+                    },
+                    onUpdateDownloadLocation = viewModel::updateDownloadLocation,
                     onOpenImportTabs = { viewModel.setImportTabsDialogVisible(true) },
+                    onUpdateAutoUnloadMinutes = viewModel::updateAutoUnloadMinutes,
+                    onUpdatePageZoomPercent = viewModel::updatePageZoomPercent,
+                    onUpdateForceDarkWebpages = viewModel::updateForceDarkWebpages,
+                    onUpdateBottomBarSwipeTabSwitch = viewModel::updateBottomBarSwipeTabSwitch,
+                    onUpdateReadingTheme = viewModel::updateReadingTheme,
+                    onUpdateReadingFont = viewModel::updateReadingFont,
+                    onUpdateReadingFontSize = viewModel::updateReadingFontSize,
+                    onDeleteSitePermission = viewModel::deleteSitePermission,
                     onResetDefaults = viewModel::resetSidebarDefaults
                 )
             }
@@ -1841,7 +2448,10 @@ fun ZenBrowserScreen(
                     onDismiss = viewModel::closeSheet,
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onCreateWorkspace = viewModel::createWorkspace,
-                    onDeleteWorkspace = viewModel::deleteWorkspace
+                    onDeleteWorkspace = viewModel::deleteWorkspace,
+                    onToggleContainerIsolation = { ws, isolated ->
+                        viewModel.updateWorkspaceContainerIsolation(ws, isolated)
+                    }
                 )
             }
 
@@ -1875,6 +2485,14 @@ fun ZenBrowserScreen(
                         activeController.capturePageHtmlForOffline { html ->
                             viewModel.saveCurrentPageForOffline(uiState.focusedTab?.id ?: "", html)
                         }
+                    },
+                    onOpenPasswords = {
+                        viewModel.openSheet(ActiveModalSheet.PASSWORD_MANAGER)
+                    },
+                    onUpdateDownloadLocation = viewModel::updateDownloadLocation,
+                    onOpenImportBrowserData = {
+                        viewModel.closeSheet()
+                        viewModel.setImportTabsDialogVisible(true)
                     }
                 )
             }
@@ -1885,7 +2503,11 @@ fun ZenBrowserScreen(
                     onClose = viewModel::closeSheet,
                     onInsertPassword = viewModel::insertPassword,
                     onDeletePassword = viewModel::deletePassword,
-                    onClearAllPasswords = viewModel::clearAllPasswords
+                    onClearAllPasswords = viewModel::clearAllPasswords,
+                    onOpenImportBrowserData = {
+                        viewModel.closeSheet()
+                        viewModel.setImportTabsDialogVisible(true)
+                    }
                 )
             }
 
@@ -1928,11 +2550,13 @@ fun ZenBrowserScreen(
                 initialFilename = req.fileName,
                 estimatedSizeBytes = req.totalBytes,
                 initialCategory = req.category,
+                downloadLocationLabel = uiState.sidebarConfig.customDownloadLocationLabel,
+                onChangeDownloadLocation = viewModel::updateDownloadLocation,
                 onDismiss = { activeAdmRequest = null },
                 onStartDownload = { submission ->
                     activeAdmRequest = null
                     com.example.downloads.ZenAdmManager.startDownload(submission, appContext)
-                    viewModel.showBanner("Downloading ${submission.fileName}...")
+                    viewModel.showBanner("Downloading ${submission.fileName} to ${uiState.sidebarConfig.customDownloadLocationLabel}...")
                 }
             )
         }
@@ -2027,9 +2651,89 @@ fun ZenBrowserScreen(
                 onDismiss = { viewModel.setImportTabsDialogVisible(false) },
                 onImportTabs = { tabs, targetWsId, switchToFirst ->
                     viewModel.importTabs(tabs, targetWsId, switchToFirst)
+                },
+                onImportBrowserData = { result, incPw, incBm, incTabs, incHist, targetWsId ->
+                    viewModel.importBrowserData(
+                        result = result,
+                        includePasswords = incPw,
+                        includeBookmarks = incBm,
+                        includeTabs = incTabs,
+                        includeHistory = incHist,
+                        targetWorkspaceId = targetWsId
+                    )
                 }
             )
         }
+
+        if (uiState.isReaderModeEnabled && !uiState.isInPictureInPictureMode) {
+            val backupLaunchers = LocalZenBackupLaunchers.current
+            val bottomOffset = if (sidebarCfg.urlBarPosition == UrlBarPosition.BOTTOM && !uiState.isCompactFullscreen) 64.dp else 14.dp
+            ZenReaderToolbar(
+                readingTheme = sidebarCfg.readingTheme,
+                fontSizeSp = sidebarCfg.readingFontSizeSp,
+                readingFont = sidebarCfg.readingFont,
+                isTtsSpeaking = uiState.ttsIsSpeaking,
+                onSelectTheme = viewModel::updateReadingTheme,
+                onChangeFontSize = viewModel::updateReadingFontSize,
+                onSelectFont = viewModel::updateReadingFont,
+                onToggleReadAloud = backupLaunchers.onToggleReadAloud,
+                onCloseReader = viewModel::toggleReaderMode,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = bottomOffset, start = 12.dp, end = 12.dp)
+            )
+        }
+
+        if (uiState.isSiteInfoSheetVisible) {
+            val currentUrl = uiState.focusedTab?.url.orEmpty()
+            val currentHost = ZenPrivacyEngine.extractHostDisplay(currentUrl)
+            ZenSiteInfoSheet(
+                host = currentHost,
+                url = currentUrl,
+                securitySnapshot = uiState.activeSecuritySnapshot,
+                sitePermissions = uiState.sitePermissions,
+                sitePreference = uiState.focusedSitePreference,
+                effectiveZoomPercent = uiState.effectivePageZoomPercent,
+                effectiveForceDark = uiState.effectiveForceDarkWebpages,
+                onDismiss = { viewModel.setSiteInfoSheetVisible(false) },
+                onSetSiteZoom = { zoom -> viewModel.setSiteZoomPercent(currentHost, zoom) },
+                onSetSiteForceDark = { dark -> viewModel.setSiteForceDark(currentHost, dark) },
+                onToggleSitePermission = { permType, decision ->
+                    viewModel.saveSitePermission(currentHost, permType, decision)
+                },
+                onResetSitePermissions = { viewModel.clearSitePermissionsForDomain(currentHost) },
+                onClearBrowsingData = {
+                    viewModel.clearBrowsingDataAndUnpinnedTabs {
+                        primaryWebController.clearWebData()
+                        secondaryWebController.clearWebData()
+                    }
+                }
+            )
+        }
+
+        val shareTargetUrl = uiState.shareSheetUrl
+        if (shareTargetUrl != null) {
+            ZenShareAndExportSheet(
+                tabId = uiState.focusedTab?.id ?: "",
+                url = shareTargetUrl,
+                title = uiState.shareSheetTitle ?: "",
+                onDismiss = viewModel::closeShareSheet,
+                onShowBanner = viewModel::showBanner
+            )
+        }
+
+        if (uiState.isQrScannerVisible) {
+            ZenQrScannerDialog(
+                onDismiss = { viewModel.setQrScannerVisible(false) },
+                onCodeScanned = { scanned ->
+                    viewModel.setQrScannerVisible(false)
+                    viewModel.navigateFocusedTab(scanned)
+                }
+            )
+        }
+
+        ZenActiveWebPromptHost()
 
         if (uiState.isAppLocked) {
             ZenBiometricLockScreen(
@@ -2043,10 +2747,14 @@ fun ZenBrowserScreen(
 @Composable
 private fun CenterTopSearchPopupOverlay(
     isPrivate: Boolean,
+    oneTimeEngineLabel: String? = null,
     suggestions: List<com.example.data.SearchSuggestionItem>,
     onFetchSuggestions: (String) -> Unit,
     onClearSuggestions: () -> Unit,
     onNavigateUrl: (String) -> Unit,
+    onSelectOpenTab: (String) -> Unit = {},
+    onCopyCalculatorResult: (String) -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
@@ -2102,7 +2810,7 @@ private fun CenterTopSearchPopupOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isPrivate) {
-                        ShadeGlassIcon(tint = Color(0xFFF4F4F6), size = 16.dp)
+                        ShadeGlassIcon(tint = Color(0xFFC084FC), size = 16.dp)
                     } else {
                         Icon(
                             imageVector = Icons.Default.Search,
@@ -2112,6 +2820,20 @@ private fun CenterTopSearchPopupOverlay(
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
+                    if (oneTimeEngineLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFF27272E),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = oneTimeEngineLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF93C5FD),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     androidx.compose.foundation.text.BasicTextField(
                         value = query,
                         onValueChange = {
@@ -2138,8 +2860,17 @@ private fun CenterTopSearchPopupOverlay(
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (query.isEmpty()) {
+                                    val hint = when {
+                                        oneTimeEngineLabel != null && isPrivate ->
+                                            "Private search ($oneTimeEngineLabel)..."
+                                        oneTimeEngineLabel != null ->
+                                            "Search $oneTimeEngineLabel (one-time)..."
+                                        isPrivate ->
+                                            "Private Search..."
+                                        else -> "Search or enter address..."
+                                    }
                                     Text(
-                                        text = "Search or enter address...",
+                                        text = hint,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = Color(0xFF71717A),
                                         maxLines = 1,
@@ -2154,6 +2885,19 @@ private fun CenterTopSearchPopupOverlay(
                             .focusRequester(focusRequester)
                             .testTag("center_top_search_input")
                     )
+                    IconButton(
+                        onClick = onOpenQrScanner,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("search_qr_scan_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = "Scan QR Code",
+                            tint = Color(0xFFD4D4D8),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     if (query.isNotEmpty()) {
                         IconButton(
                             onClick = {
@@ -2191,6 +2935,14 @@ private fun CenterTopSearchPopupOverlay(
                     onSelectSuggestion = { target ->
                         keyboardController?.hide()
                         onNavigateUrl(target)
+                    },
+                    onSelectOpenTab = { tabId ->
+                        keyboardController?.hide()
+                        onSelectOpenTab(tabId)
+                    },
+                    onCopyCalculatorResult = { calc ->
+                        keyboardController?.hide()
+                        onCopyCalculatorResult(calc)
                     }
                 )
             }
@@ -2207,6 +2959,8 @@ private fun FirefoxToolbar(
     onClearSuggestions: () -> Unit = {},
     onToggleSidebar: () -> Unit,
     onNavigateUrl: (String) -> Unit,
+    onSelectOpenTab: (String) -> Unit = {},
+    onCopyCalculatorResult: (String) -> Unit = {},
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     canGoBack: Boolean = uiState.canGoBack,
@@ -2214,6 +2968,10 @@ private fun FirefoxToolbar(
     onReload: () -> Unit,
     onGoHome: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    onOpenSiteInfo: () -> Unit = {},
+    onOpenShareSheet: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
+    onSwipeSwitchTab: (next: Boolean) -> Unit = {},
     onOpenExtensions: () -> Unit,
     onOpenExtensionPopup: (com.example.data.FirefoxExtensionEntity) -> Unit = {},
     onToggleReader: () -> Unit,
@@ -2228,8 +2986,11 @@ private fun FirefoxToolbar(
     val isPrivate = uiState.isCurrentContextPrivate
     var isEditingUrl by remember { mutableStateOf(false) }
     var textValue by remember(focusedUrl) {
-        mutableStateOf(if (focusedUrl == "zen://home") "" else focusedUrl)
+        val raw = if (focusedUrl == "zen://home") "" else focusedUrl
+        mutableStateOf(TextFieldValue(text = raw, selection = TextRange.Zero))
     }
+    var isAddressInputFocused by remember { mutableStateOf(false) }
+    var pillDragDeltaX by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isEditingUrl) {
         if (isEditingUrl) {
@@ -2238,7 +2999,14 @@ private fun FirefoxToolbar(
                 addressEditFocusRequester.requestFocus()
                 keyboardController?.show()
             }
+            delay(32)
+            if (textValue.text.isNotEmpty()) {
+                textValue = textValue.copy(selection = TextRange(0, textValue.text.length))
+            }
         } else {
+            if (textValue.selection != TextRange.Zero) {
+                textValue = textValue.copy(selection = TextRange.Zero)
+            }
             onClearSuggestions()
         }
     }
@@ -2318,7 +3086,8 @@ private fun FirefoxToolbar(
 
                 Surface(
                     onClick = {
-                        textValue = if (focusedUrl == "zen://home") "" else focusedUrl
+                        val raw = if (focusedUrl == "zen://home") "" else focusedUrl
+                        textValue = TextFieldValue(text = raw, selection = TextRange(0, raw.length))
                         isEditingUrl = true
                     },
                     shape = RoundedCornerShape(50),
@@ -2327,6 +3096,24 @@ private fun FirefoxToolbar(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
+                        .pointerInput(uiState.sidebarConfig.bottomBarSwipeTabSwitch) {
+                            if (uiState.sidebarConfig.bottomBarSwipeTabSwitch) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { pillDragDeltaX = 0f },
+                                    onDragCancel = { pillDragDeltaX = 0f },
+                                    onDragEnd = {
+                                        if (kotlin.math.abs(pillDragDeltaX) > 48f) {
+                                            onSwipeSwitchTab(pillDragDeltaX < 0f)
+                                        }
+                                        pillDragDeltaX = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        pillDragDeltaX += dragAmount
+                                    }
+                                )
+                            }
+                        }
                         .testTag("address_bar_pill")
                 ) {
                     Row(
@@ -2353,13 +3140,20 @@ private fun FirefoxToolbar(
                             ShadeGlassIcon(tint = Color(0xFFF4F4F6), size = 14.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                         } else if (focusedUrl.startsWith("https")) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Secure",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = onOpenSiteInfo,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .testTag("address_site_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Site Security & Permissions",
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(2.dp))
                         } else if (focusedUrl == "zen://home") {
                             Icon(
                                 imageVector = Icons.Default.Search,
@@ -2368,6 +3162,21 @@ private fun FirefoxToolbar(
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
+                        } else {
+                            IconButton(
+                                onClick = onOpenSiteInfo,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .testTag("address_site_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LockOpen,
+                                    contentDescription = "Site Security & Permissions (Not Encrypted)",
+                                    tint = Color(0xFFFBBF24),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(2.dp))
                         }
 
                         Text(
@@ -2406,6 +3215,20 @@ private fun FirefoxToolbar(
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = "Reload",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onOpenQrScanner,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .testTag("toolbar_qr_scan_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.QrCodeScanner,
+                                    contentDescription = "Scan QR Code",
                                     tint = Color(0xFFA1A1AA),
                                     modifier = Modifier.size(15.dp)
                                 )
@@ -2546,6 +3369,19 @@ private fun FirefoxToolbar(
                 }
 
                 if (focusedUrl != "zen://home" && focusedUrl.isNotBlank()) {
+                    IconButton(
+                        onClick = onOpenShareSheet,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("toolbar_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share, QR & Export PDF",
+                            tint = Color(0xFFD4D4D8),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                     val isDesktop = uiState.isFocusedTabDesktopMode
                     IconButton(
                         onClick = onToggleDesktopMode,
@@ -2588,7 +3424,7 @@ private fun FirefoxToolbar(
                             value = textValue,
                             onValueChange = {
                                 textValue = it
-                                onFetchSuggestions(it)
+                                onFetchSuggestions(it.text)
                             },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -2598,8 +3434,8 @@ private fun FirefoxToolbar(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                             keyboardActions = KeyboardActions(
                                 onGo = {
-                                    if (textValue.isNotBlank()) {
-                                        onNavigateUrl(textValue)
+                                    if (textValue.text.isNotBlank()) {
+                                        onNavigateUrl(textValue.text)
                                     }
                                     isEditingUrl = false
                                     onClearSuggestions()
@@ -2612,7 +3448,7 @@ private fun FirefoxToolbar(
                                     modifier = Modifier.fillMaxWidth(),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
-                                    if (textValue.isEmpty()) {
+                                    if (textValue.text.isEmpty()) {
                                         Text(
                                             text = "Search or enter URL...",
                                             style = MaterialTheme.typography.bodyMedium,
@@ -2627,11 +3463,20 @@ private fun FirefoxToolbar(
                             modifier = Modifier
                                 .weight(1f)
                                 .focusRequester(addressEditFocusRequester)
+                                .onFocusChanged { focusState ->
+                                    val nowFocused = focusState.isFocused
+                                    if (nowFocused && !isAddressInputFocused && textValue.text.isNotEmpty()) {
+                                        textValue = textValue.copy(selection = TextRange(0, textValue.text.length))
+                                    } else if (!nowFocused && textValue.selection != TextRange.Zero) {
+                                        textValue = textValue.copy(selection = TextRange.Zero)
+                                    }
+                                    isAddressInputFocused = nowFocused
+                                }
                                 .testTag("address_bar_edit_input")
                         )
                         IconButton(
                             onClick = {
-                                textValue = ""
+                                textValue = TextFieldValue("")
                                 onClearSuggestions()
                                 isEditingUrl = false
                                 keyboardController?.hide()
@@ -2656,6 +3501,20 @@ private fun FirefoxToolbar(
                 suggestions = suggestions,
                 onSelectSuggestion = { target ->
                     onNavigateUrl(target)
+                    isEditingUrl = false
+                    onClearSuggestions()
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                },
+                onSelectOpenTab = { tabId ->
+                    onSelectOpenTab(tabId)
+                    isEditingUrl = false
+                    onClearSuggestions()
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                },
+                onCopyCalculatorResult = { calc ->
+                    onCopyCalculatorResult(calc)
                     isEditingUrl = false
                     onClearSuggestions()
                     keyboardController?.hide()
@@ -2770,19 +3629,28 @@ private fun SplitViewDividerBar(
 @Composable
 private fun FindInPageBar(
     query: String,
+    currentMatch: Int,
+    totalMatches: Int,
+    matchCase: Boolean,
     onQueryChange: (String) -> Unit,
+    onStepBackward: () -> Unit,
+    onStepForward: () -> Unit,
+    onToggleMatchCase: () -> Unit,
     onClose: () -> Unit
 ) {
     Surface(
         color = Color(0xFF101014),
+        border = BorderStroke(1.dp, Color(0xFF27272A)),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("find_in_page_bar")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             OutlinedTextField(
                 value = query,
@@ -2793,9 +3661,47 @@ private fun FindInPageBar(
                     .weight(1f)
                     .testTag("find_in_page_input")
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            IconButton(onClick = onClose) {
-                Icon(imageVector = Icons.Default.Close, contentDescription = "Close find")
+            if (query.isNotEmpty()) {
+                Text(
+                    text = if (totalMatches > 0) "$currentMatch/$totalMatches" else "0/0",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (totalMatches > 0) Color(0xFFF4F4F6) else Color(0xFFF87171),
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp)
+                        .testTag("find_in_page_counter")
+                )
+            }
+            Surface(
+                onClick = onToggleMatchCase,
+                shape = RoundedCornerShape(8.dp),
+                color = if (matchCase) Color(0xFF2563EB).copy(alpha = 0.25f) else Color.Transparent,
+                border = BorderStroke(1.dp, if (matchCase) Color(0xFF60A5FA) else Color.Transparent),
+                modifier = Modifier.testTag("find_in_page_match_case")
+            ) {
+                Text(
+                    text = "Aa",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (matchCase) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp)
+                )
+            }
+            IconButton(
+                onClick = onStepBackward,
+                enabled = query.isNotEmpty(),
+                modifier = Modifier.size(36.dp).testTag("find_in_page_prev")
+            ) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous match", tint = Color(0xFFD4D4D8))
+            }
+            IconButton(
+                onClick = onStepForward,
+                enabled = query.isNotEmpty(),
+                modifier = Modifier.size(36.dp).testTag("find_in_page_next")
+            ) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next match", tint = Color(0xFFD4D4D8))
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(36.dp).testTag("find_in_page_close")) {
+                Icon(imageVector = Icons.Default.Close, contentDescription = "Close find", tint = Color(0xFFA1A1AA))
             }
         }
     }
@@ -2804,7 +3710,9 @@ private fun FindInPageBar(
 @Composable
 private fun SearchSuggestionsDropdown(
     suggestions: List<com.example.data.SearchSuggestionItem>,
-    onSelectSuggestion: (String) -> Unit
+    onSelectSuggestion: (String) -> Unit,
+    onSelectOpenTab: (String) -> Unit = {},
+    onCopyCalculatorResult: (String) -> Unit = {}
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -2823,18 +3731,34 @@ private fun SearchSuggestionsDropdown(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelectSuggestion(item.target) }
+                        .clickable {
+                            when (item.type) {
+                                com.example.data.SuggestionType.OPEN_TAB -> {
+                                    val tId = item.tabId
+                                    if (!tId.isNullOrBlank()) onSelectOpenTab(tId)
+                                    else onSelectSuggestion(item.target)
+                                }
+                                com.example.data.SuggestionType.CALCULATOR -> {
+                                    onCopyCalculatorResult(item.target)
+                                }
+                                else -> onSelectSuggestion(item.target)
+                            }
+                        }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val icon = when (item.type) {
+                        com.example.data.SuggestionType.OPEN_TAB -> Icons.Default.Tab
                         com.example.data.SuggestionType.BOOKMARK -> Icons.Default.Bookmark
                         com.example.data.SuggestionType.HISTORY -> Icons.Default.History
+                        com.example.data.SuggestionType.CALCULATOR -> Icons.Default.Calculate
                         com.example.data.SuggestionType.SEARCH_QUERY -> Icons.Default.Search
                     }
                     val iconTint = when (item.type) {
+                        com.example.data.SuggestionType.OPEN_TAB -> Color(0xFF34D399)
                         com.example.data.SuggestionType.BOOKMARK -> Color(0xFFF59E0B)
                         com.example.data.SuggestionType.HISTORY -> Color(0xFF60A5FA)
+                        com.example.data.SuggestionType.CALCULATOR -> Color(0xFFA78BFA)
                         com.example.data.SuggestionType.SEARCH_QUERY -> Color(0xFFA1A1AA)
                     }
                     Icon(
@@ -2860,6 +3784,20 @@ private fun SearchSuggestionsDropdown(
                                 color = Color(0xFF9CA3AF),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (item.type == com.example.data.SuggestionType.OPEN_TAB) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "Switch",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF34D399),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }

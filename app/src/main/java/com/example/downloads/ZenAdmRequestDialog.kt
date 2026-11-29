@@ -3,7 +3,10 @@ package com.example.downloads
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -70,10 +73,26 @@ fun ZenAdmRequestDialog(
     initialFilename: String,
     estimatedSizeBytes: Long = 0L,
     initialCategory: AdmCategory = AdmCategory.ALL,
+    downloadLocationLabel: String = "Default (Downloads)",
+    onChangeDownloadLocation: (uri: String?, label: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onStartDownload: (AdmDownloadSubmission) -> Unit
 ) {
     val context = LocalContext.current
+    val folderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = ZenDownloader.deriveFolderLabelFromTreeUri(context, treeUri)
+            onChangeDownloadLocation(treeUri.toString(), label)
+        }
+    }
     val dotIndex = initialFilename.lastIndexOf('.')
     val initialBaseName = if (dotIndex > 0) initialFilename.substring(0, dotIndex) else initialFilename
     val fileExtension = if (dotIndex > 0) initialFilename.substring(dotIndex + 1) else "bin"
@@ -247,7 +266,56 @@ fun ZenAdmRequestDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Save Location row
+                Surface(
+                    onClick = { runCatching { folderLauncher.launch(null) } },
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("adm_change_folder_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = "Save Folder",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Save Location",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = downloadLocationLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "Change",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // Multithreading Parts (Parallel Segments) Slider
                 Row(

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -62,8 +63,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MusicNote
@@ -75,6 +81,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.PlayArrow
@@ -83,6 +90,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Splitscreen
@@ -99,6 +107,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -112,6 +121,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -126,6 +136,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -145,19 +156,24 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.data.CustomSearchEngineEntity
 import com.example.data.MediaPlaybackState
 import com.example.data.OfflinePageEntity
+import com.example.data.SearchEngine
 import com.example.data.SidebarBoxTab
 import com.example.data.SidebarColorMode
 import com.example.data.SidebarPosition
@@ -171,6 +187,7 @@ import com.example.data.WorkspaceEntity
 import com.example.privacy.ZenPrivacyEngine
 import com.example.ui.ActiveModalSheet
 import com.example.ui.ZenBrowserUiState
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -236,6 +253,7 @@ fun ZenSidebarPanel(
     onSelectWorkspace: (String) -> Unit,
     onSelectTab: (String) -> Unit,
     onCreateNewTab: () -> Unit,
+    onNewTabWithSearchOption: (searchEngineId: String?, isPrivateSearch: Boolean) -> Unit = { _, _ -> },
     onNewTabSwipeGesture: (isLeftSwipe: Boolean) -> Unit,
     onTabSwipeGesture: (tab: TabEntity, isRightSwipe: Boolean) -> Unit,
     onUnloadTab: (TabEntity) -> Unit,
@@ -293,6 +311,12 @@ fun ZenSidebarPanel(
     onToggleAiSidePanel: () -> Unit = {},
     onSelectAiProvider: (String) -> Unit = {},
     onCloseAiSidePanel: () -> Unit = {},
+    onTranslatePage: () -> Unit = {},
+    onOpenMediaInGlance: () -> Unit = {},
+    onSetTabFolder: (TabEntity, String) -> Unit = { _, _ -> },
+    onShareFocusedTab: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
+    onOpenSiteInfo: () -> Unit = {},
     viewportGraphicsLayer: androidx.compose.ui.graphics.layer.GraphicsLayer? = null,
     backdropImageBitmap: ImageBitmap? = null,
     softwareBlurredBackdrop: ImageBitmap? = null,
@@ -310,12 +334,16 @@ fun ZenSidebarPanel(
     }
     val widthDp = (sidebarCfg.widthMode.widthDp * uiScale.coerceIn(0.85f, 1.18f)).dp
     var sidebarUrlQuery by remember(uiState.focusedTab?.url) {
-        mutableStateOf(
-            uiState.focusedTab?.url?.takeIf { it != "zen://home" } ?: ""
-        )
+        val initial = uiState.focusedTab?.url?.takeIf { it != "zen://home" } ?: ""
+        mutableStateOf(TextFieldValue(text = initial, selection = TextRange.Zero))
     }
+    var isSidebarUrlFocused by remember { mutableStateOf(false) }
+    var sidebarUrlSelectAllPulse by remember { mutableStateOf(0) }
     var showEmptyAreaEditMenu by remember { mutableStateOf(false) }
+    var folderDialogTargetTab by remember { mutableStateOf<TabEntity?>(null) }
+    val expandedTabFolders = remember { mutableStateMapOf<String, Boolean>() }
     val sidebarSearchFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val density = scaledSidebarDensity
     val rowHeightPx = with(density) { 46.dp.toPx() }
@@ -328,9 +356,31 @@ fun ZenSidebarPanel(
     var hoveredMergeTargetTabId by remember { mutableStateOf<String?>(null) }
     var hoveredReorderTargetIndex by remember { mutableStateOf<Int?>(null) }
 
+    LaunchedEffect(uiState.isSidebarOpen) {
+        if (!uiState.isSidebarOpen) {
+            if (isSidebarUrlFocused) {
+                runCatching { focusManager.clearFocus(force = true) }
+            }
+            if (sidebarUrlQuery.selection != TextRange.Zero) {
+                sidebarUrlQuery = sidebarUrlQuery.copy(selection = TextRange.Zero)
+            }
+        }
+    }
+
+    LaunchedEffect(sidebarUrlSelectAllPulse) {
+        if (sidebarUrlSelectAllPulse > 0 && isSidebarUrlFocused && sidebarUrlQuery.text.isNotEmpty()) {
+            delay(32L)
+            if (isSidebarUrlFocused && sidebarUrlQuery.text.isNotEmpty()) {
+                sidebarUrlQuery = sidebarUrlQuery.copy(
+                    selection = TextRange(0, sidebarUrlQuery.text.length)
+                )
+            }
+        }
+    }
+
     LaunchedEffect(uiState.requestSidebarSearchFocus, uiState.isSidebarOpen) {
         if (uiState.requestSidebarSearchFocus && uiState.isSidebarOpen && sidebarCfg.urlBarPosition == UrlBarPosition.SIDEBAR_ONLY) {
-            sidebarUrlQuery = ""
+            sidebarUrlQuery = TextFieldValue("")
             runCatching {
                 sidebarSearchFocusRequester.requestFocus()
                 keyboardController?.show()
@@ -618,6 +668,66 @@ fun ZenSidebarPanel(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text("Saved Passwords & Logins") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = "Saved Passwords",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            showEmptyAreaEditMenu = false
+                            onOpenSheet(ActiveModalSheet.PASSWORD_MANAGER)
+                        },
+                        modifier = Modifier.testTag("sidebar_passwords_menu_item")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share, QR & Save as PDF") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            showEmptyAreaEditMenu = false
+                            onShareFocusedTab()
+                        },
+                        modifier = Modifier.testTag("sidebar_share_pdf_menu_item")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Scan QR Code") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            showEmptyAreaEditMenu = false
+                            onOpenQrScanner()
+                        },
+                        modifier = Modifier.testTag("sidebar_qr_scan_menu_item")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Site Security & Zoom") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            showEmptyAreaEditMenu = false
+                            onOpenSiteInfo()
+                        },
+                        modifier = Modifier.testTag("sidebar_site_info_menu_item")
+                    )
+                    DropdownMenuItem(
                         text = { Text("Zen Settings & Customization") },
                         leadingIcon = {
                             Icon(
@@ -649,7 +759,8 @@ fun ZenSidebarPanel(
                     )
                     .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                val isAiPanelActive = uiState.isAiSidePanelOpen && enabledTools.contains(SidebarToolItem.AI_SIDE_PANEL)
+                val isAiPanelActive = uiState.isAiSidePanelOpen &&
+                    (sidebarCfg.minimalSidePanel || enabledTools.contains(SidebarToolItem.AI_SIDE_PANEL))
                 if (uiState.isSidebarBoxMode) {
                     ZenSidebarBoxContent(
                         uiState = uiState,
@@ -693,8 +804,11 @@ fun ZenSidebarPanel(
                             .padding(bottom = 8.dp)
                     )
                 } else {
-                // Backward & Forward Navigation Controls Row on the Side Panel
-                if (sidebarCfg.showSidebarNavControls && enabledTools.contains(SidebarToolItem.NAV_CONTROLS)) {
+                // Backward & Forward Navigation Controls Row on the Side Panel (hidden in Minimal Side Panel mode)
+                if (!sidebarCfg.minimalSidePanel &&
+                    sidebarCfg.showSidebarNavControls &&
+                    enabledTools.contains(SidebarToolItem.NAV_CONTROLS)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -850,7 +964,7 @@ fun ZenSidebarPanel(
                                     }
                                     TopToolbarToolItem.TRANSLATE -> {
                                         IconButton(
-                                            onClick = { onOpenSheet(ActiveModalSheet.FIREFOX_EXTENSIONS) },
+                                            onClick = onTranslatePage,
                                             modifier = Modifier
                                                 .size(32.dp)
                                                 .testTag("sidebar_nav_translate_button")
@@ -991,8 +1105,11 @@ fun ZenSidebarPanel(
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                                 keyboardActions = KeyboardActions(
                                     onGo = {
-                                        onNavigateUrl(sidebarUrlQuery)
+                                        val target = sidebarUrlQuery.text
+                                        sidebarUrlQuery = sidebarUrlQuery.copy(selection = TextRange.Zero)
                                         keyboardController?.hide()
+                                        runCatching { focusManager.clearFocus(force = true) }
+                                        onNavigateUrl(target)
                                     }
                                 ),
                                 decorationBox = { innerTextField ->
@@ -1000,9 +1117,18 @@ fun ZenSidebarPanel(
                                         modifier = Modifier.fillMaxWidth(),
                                         contentAlignment = Alignment.CenterStart
                                     ) {
-                                        if (sidebarUrlQuery.isEmpty()) {
+                                        if (sidebarUrlQuery.text.isEmpty()) {
+                                            val placeholderText = when {
+                                                uiState.activeOneTimeSearchEngineLabel != null && uiState.isOneTimePrivateSearch ->
+                                                    "Private search (${uiState.activeOneTimeSearchEngineLabel})..."
+                                                uiState.activeOneTimeSearchEngineLabel != null ->
+                                                    "Search ${uiState.activeOneTimeSearchEngineLabel}..."
+                                                uiState.isOneTimePrivateSearch ->
+                                                    "Private Search..."
+                                                else -> "Search or enter URL..."
+                                            }
                                             Text(
-                                                text = "Search or enter URL...",
+                                                text = placeholderText,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = Color(0xFF71717A),
                                                 maxLines = 1,
@@ -1015,9 +1141,23 @@ fun ZenSidebarPanel(
                                 modifier = Modifier
                                     .weight(1f)
                                     .focusRequester(sidebarSearchFocusRequester)
+                                    .onFocusChanged { focusState ->
+                                        val nowFocused = focusState.isFocused
+                                        if (nowFocused && !isSidebarUrlFocused && sidebarUrlQuery.text.isNotEmpty()) {
+                                            sidebarUrlQuery = sidebarUrlQuery.copy(
+                                                selection = TextRange(0, sidebarUrlQuery.text.length)
+                                            )
+                                            sidebarUrlSelectAllPulse++
+                                        } else if (!nowFocused && sidebarUrlQuery.selection != TextRange.Zero) {
+                                            sidebarUrlQuery = sidebarUrlQuery.copy(
+                                                selection = TextRange.Zero
+                                            )
+                                        }
+                                        isSidebarUrlFocused = nowFocused
+                                    }
                                     .testTag("sidebar_url_input")
                             )
-                            if (sidebarUrlQuery.isNotEmpty()) {
+                            if (sidebarUrlQuery.text.isNotEmpty()) {
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -1025,7 +1165,7 @@ fun ZenSidebarPanel(
                                     tint = Color(0xFF71717A),
                                     modifier = Modifier
                                         .size(14.dp)
-                                        .clickable { sidebarUrlQuery = "" }
+                                        .clickable { sidebarUrlQuery = TextFieldValue("") }
                                 )
                             }
                         }
@@ -1245,7 +1385,9 @@ fun ZenSidebarPanel(
                                             openTabsCount = uiState.currentWorkspaceOpenTabs.size,
                                             showClearButton = enabledTools.contains(SidebarToolItem.CLEAR_TABS),
                                             isLiquidGlass = isLiquidGlass,
+                                            customSearchEngines = uiState.customSearchEngines,
                                             onCreateNewTab = onCreateNewTab,
+                                            onNewTabWithSearchOption = onNewTabWithSearchOption,
                                             onSwipeLeft = { onNewTabSwipeGesture(true) },
                                             onSwipeRight = { onNewTabSwipeGesture(false) },
                                             onClearUnpinnedTabs = onClearUnpinnedTabs
@@ -1253,13 +1395,164 @@ fun ZenSidebarPanel(
                                     }
                                 }
 
+                                val openTabs = uiState.currentWorkspaceOpenTabs
+                                val openFolderGroups = openTabs
+                                    .filter { it.folderName.isNotBlank() }
+                                    .groupBy { it.folderName.trim() }
+                                    .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+                                val unfolderedOpenTabs = openTabs.filter { it.folderName.isBlank() }
+
+                                fun makeTabDragHandlers(tab: TabEntity, indexInOpenTabs: Int) = Triple(
+                                    {
+                                        draggingTabId = tab.id
+                                        draggingTabStartIndex = indexInOpenTabs
+                                        draggingIsPinnedSection = false
+                                        dragAccumulatedY = 0f
+                                        hoveredMergeTargetTabId = null
+                                        hoveredReorderTargetIndex = null
+                                    },
+                                    { dy: Float ->
+                                        dragAccumulatedY += dy
+                                        val list = uiState.currentWorkspaceOpenTabs
+                                        val rawOffsetRows = dragAccumulatedY / rowHeightPx
+                                        val targetIdx = (draggingTabStartIndex + rawOffsetRows.roundToInt())
+                                            .coerceIn(0, list.lastIndex.coerceAtLeast(0))
+                                        val fractionalPart = abs(rawOffsetRows - rawOffsetRows.roundToInt())
+                                        if (targetIdx != draggingTabStartIndex && list.isNotEmpty()) {
+                                            if (fractionalPart < 0.34f) {
+                                                hoveredMergeTargetTabId = list[targetIdx].id
+                                                hoveredReorderTargetIndex = null
+                                            } else {
+                                                hoveredMergeTargetTabId = null
+                                                hoveredReorderTargetIndex = targetIdx
+                                            }
+                                        } else {
+                                            hoveredMergeTargetTabId = null
+                                            hoveredReorderTargetIndex = null
+                                        }
+                                    },
+                                    {
+                                        val draggedId = draggingTabId
+                                        val mergeTarget = hoveredMergeTargetTabId
+                                        val reorderIdx = hoveredReorderTargetIndex
+                                        val fallbackIdx = (draggingTabStartIndex + (dragAccumulatedY / rowHeightPx).roundToInt())
+                                            .coerceIn(0, uiState.currentWorkspaceOpenTabs.lastIndex.coerceAtLeast(0))
+                                        draggingTabId = null
+                                        dragAccumulatedY = 0f
+                                        hoveredMergeTargetTabId = null
+                                        hoveredReorderTargetIndex = null
+
+                                        if (draggedId != null) {
+                                            if (mergeTarget != null && mergeTarget != draggedId) {
+                                                onMergeTabsIntoSplitView(draggedId, mergeTarget)
+                                            } else if (reorderIdx != null && reorderIdx != draggingTabStartIndex) {
+                                                onReorderTabs(draggedId, reorderIdx, false)
+                                            } else if (fallbackIdx != draggingTabStartIndex) {
+                                                onReorderTabs(draggedId, fallbackIdx, false)
+                                            }
+                                        }
+                                    }
+                                )
+
+                                openFolderGroups.forEach { (folderTitle, groupTabs) ->
+                                    val isExpanded = expandedTabFolders[folderTitle] ?: true
+                                    item(key = "tab_folder_hdr_$folderTitle") {
+                                        Surface(
+                                            onClick = { expandedTabFolders[folderTitle] = !isExpanded },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isLiquidGlass) Color.White.copy(alpha = 0.08f) else Color(0xFF1A1A20),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp)
+                                                .testTag("tab_folder_header_$folderTitle")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isExpanded) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF93C5FD),
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "$folderTitle (${groupTabs.size})",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = Color(0xFFF4F4F6),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Icon(
+                                                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = if (isExpanded) "Collapse folder" else "Expand folder",
+                                                    tint = Color(0xFFA1A1AA),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (isExpanded) {
+                                        itemsIndexed(
+                                            items = groupTabs,
+                                            key = { _, it -> "open_folder_${folderTitle}_${it.id}" }
+                                        ) { _, tab ->
+                                            val index = openTabs.indexOfFirst { it.id == tab.id }.coerceAtLeast(0)
+                                            val isBeingDragged = draggingTabId == tab.id && !draggingIsPinnedSection
+                                            val isHoverMergeTarget = hoveredMergeTargetTabId == tab.id
+                                            val splitSelectionOrder = uiState.selectedSplitTabIds.indexOf(tab.id)
+                                            val (startDrag, deltaY, endDrag) = makeTabDragHandlers(tab, index)
+
+                                            Box(modifier = Modifier.padding(start = 10.dp)) {
+                                                SwipeableVerticalTabRow(
+                                                    tab = tab,
+                                                    isSelected = tab.id == uiState.activeTabId || tab.id == uiState.secondarySplitTabId,
+                                                    isSplitSecondary = tab.id == uiState.secondarySplitTabId && uiState.isSplitViewEnabled,
+                                                    splitSelectionBadge = if (uiState.isSelectingSplitTabs && splitSelectionOrder >= 0) splitSelectionOrder + 1 else null,
+                                                    isBeingDragged = isBeingDragged,
+                                                    dragOffsetY = if (isBeingDragged) dragAccumulatedY else 0f,
+                                                    isHoverMergeTarget = isHoverMergeTarget,
+                                                    isLiquidGlass = isLiquidGlass,
+                                                    showFaviconBadge = sidebarCfg.showTabFaviconBadges,
+                                                    swipeRightAction = sidebarCfg.tabSwipeRightAction,
+                                                    swipeLeftAction = sidebarCfg.tabSwipeLeftAction,
+                                                    workspaces = uiState.workspaces,
+                                                    onSelect = { onSelectTab(tab.id) },
+                                                    onSwipeRight = { onTabSwipeGesture(tab, true) },
+                                                    onSwipeLeft = { onTabSwipeGesture(tab, false) },
+                                                    onUnload = { onUnloadTab(tab) },
+                                                    onClose = { onCloseTab(tab.id) },
+                                                    onDuplicate = { onDuplicateTab(tab) },
+                                                    onTogglePin = { onTogglePinTab(tab) },
+                                                    onToggleBookmark = { onToggleBookmarkTab(tab) },
+                                                    onToggleEssential = { onToggleEssentialTab(tab) },
+                                                    onMoveToWorkspace = { targetWsId -> onMoveTabToWorkspace(tab, targetWsId) },
+                                                    onSaveOffline = { onSaveTabOffline(tab) },
+                                                    onSetFolder = { folderDialogTargetTab = tab },
+                                                    onStartDrag = startDrag,
+                                                    onDragDeltaY = deltaY,
+                                                    onEndDrag = endDrag
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 itemsIndexed(
-                                    items = uiState.currentWorkspaceOpenTabs,
+                                    items = unfolderedOpenTabs,
                                     key = { _, it -> "open_${it.id}" }
-                                ) { index, tab ->
+                                ) { _, tab ->
+                                    val index = openTabs.indexOfFirst { it.id == tab.id }.coerceAtLeast(0)
                                     val isBeingDragged = draggingTabId == tab.id && !draggingIsPinnedSection
                                     val isHoverMergeTarget = hoveredMergeTargetTabId == tab.id
                                     val splitSelectionOrder = uiState.selectedSplitTabIds.indexOf(tab.id)
+                                    val (startDrag, deltaY, endDrag) = makeTabDragHandlers(tab, index)
 
                                     SwipeableVerticalTabRow(
                                         tab = tab,
@@ -1285,55 +1578,10 @@ fun ZenSidebarPanel(
                                         onToggleEssential = { onToggleEssentialTab(tab) },
                                         onMoveToWorkspace = { targetWsId -> onMoveTabToWorkspace(tab, targetWsId) },
                                         onSaveOffline = { onSaveTabOffline(tab) },
-                                        onStartDrag = {
-                                            draggingTabId = tab.id
-                                            draggingTabStartIndex = index
-                                            draggingIsPinnedSection = false
-                                            dragAccumulatedY = 0f
-                                            hoveredMergeTargetTabId = null
-                                            hoveredReorderTargetIndex = null
-                                        },
-                                        onDragDeltaY = { dy ->
-                                            dragAccumulatedY += dy
-                                            val list = uiState.currentWorkspaceOpenTabs
-                                            val rawOffsetRows = dragAccumulatedY / rowHeightPx
-                                            val targetIdx = (draggingTabStartIndex + rawOffsetRows.roundToInt())
-                                                .coerceIn(0, list.lastIndex)
-                                            val fractionalPart = abs(rawOffsetRows - rawOffsetRows.roundToInt())
-                                            if (targetIdx != draggingTabStartIndex) {
-                                                if (fractionalPart < 0.34f) {
-                                                    hoveredMergeTargetTabId = list[targetIdx].id
-                                                    hoveredReorderTargetIndex = null
-                                                } else {
-                                                    hoveredMergeTargetTabId = null
-                                                    hoveredReorderTargetIndex = targetIdx
-                                                }
-                                            } else {
-                                                hoveredMergeTargetTabId = null
-                                                hoveredReorderTargetIndex = null
-                                            }
-                                        },
-                                        onEndDrag = {
-                                            val draggedId = draggingTabId
-                                            val mergeTarget = hoveredMergeTargetTabId
-                                            val reorderIdx = hoveredReorderTargetIndex
-                                            val fallbackIdx = (draggingTabStartIndex + (dragAccumulatedY / rowHeightPx).roundToInt())
-                                                .coerceIn(0, uiState.currentWorkspaceOpenTabs.lastIndex)
-                                            draggingTabId = null
-                                            dragAccumulatedY = 0f
-                                            hoveredMergeTargetTabId = null
-                                            hoveredReorderTargetIndex = null
-
-                                            if (draggedId != null) {
-                                                if (mergeTarget != null && mergeTarget != draggedId) {
-                                                    onMergeTabsIntoSplitView(draggedId, mergeTarget)
-                                                } else if (reorderIdx != null && reorderIdx != draggingTabStartIndex) {
-                                                    onReorderTabs(draggedId, reorderIdx, false)
-                                                } else if (fallbackIdx != draggingTabStartIndex) {
-                                                    onReorderTabs(draggedId, fallbackIdx, false)
-                                                }
-                                            }
-                                        }
+                                        onSetFolder = { folderDialogTargetTab = tab },
+                                        onStartDrag = startDrag,
+                                        onDragDeltaY = deltaY,
+                                        onEndDrag = endDrag
                                     )
                                 }
                             }
@@ -1372,6 +1620,7 @@ fun ZenSidebarPanel(
                     activeWorkspaceId = uiState.activeWorkspaceId,
                     mediaPlaybackState = uiState.mediaPlaybackState,
                     enabledTools = enabledTools,
+                    isMinimalMode = sidebarCfg.minimalSidePanel,
                     showQuickToolsSection = sidebarCfg.sectionOrder.contains(SidebarSectionType.QUICK_TOOLS),
                     showWorkspacesSection = sidebarCfg.sectionOrder.contains(SidebarSectionType.WORKSPACES),
                     isSplitView = uiState.isSplitViewEnabled || uiState.isSelectingSplitTabs,
@@ -1401,12 +1650,84 @@ fun ZenSidebarPanel(
                             onSelectTab(uiState.mediaPlaybackState.tabId)
                         }
                     },
+                    onOpenMediaInGlance = onOpenMediaInGlance,
                     onDismissMediaBar = onDismissMediaBar
                 )
                 }
             }
             }
         }
+    }
+
+    folderDialogTargetTab?.let { targetTab ->
+        val existingFolders = remember(uiState.allTabs, targetTab.workspaceId) {
+            uiState.allTabs
+                .filter { it.workspaceId == targetTab.workspaceId && it.folderName.isNotBlank() }
+                .map { it.folderName.trim() }
+                .distinct()
+                .sorted()
+        }
+        var folderInput by remember(targetTab.id) { mutableStateOf(targetTab.folderName) }
+        AlertDialog(
+            onDismissRequest = { folderDialogTargetTab = null },
+            containerColor = Color(0xFF16161C),
+            title = { Text("Tab Folder", color = Color(0xFFF4F4F6)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = folderInput,
+                        onValueChange = { folderInput = it },
+                        label = { Text("Folder name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tab_folder_name_input")
+                    )
+                    if (existingFolders.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            existingFolders.forEach { existing ->
+                                FilterChip(
+                                    selected = folderInput.equals(existing, ignoreCase = true),
+                                    onClick = { folderInput = existing },
+                                    label = { Text(existing) }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSetTabFolder(targetTab, folderInput.trim())
+                        folderDialogTargetTab = null
+                    },
+                    modifier = Modifier.testTag("tab_folder_save_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (targetTab.folderName.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                onSetTabFolder(targetTab, "")
+                                folderDialogTargetTab = null
+                            }
+                        ) {
+                            Text("Remove", color = Color(0xFFF87171))
+                        }
+                    }
+                    TextButton(onClick = { folderDialogTargetTab = null }) {
+                        Text("Cancel", color = Color(0xFFA1A1AA))
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -1439,41 +1760,6 @@ private fun EssentialTabsGridSection(
     onSaveTabOffline: (TabEntity) -> Unit = {}
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Essentials",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFA1A1AA)
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(onClick = onOpenEssentialsManager)
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                    .testTag("manage_essentials_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = "Customize Essentials",
-                    tint = Color(0xFFD4D4D8),
-                    modifier = Modifier.size(11.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "Edit",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFD4D4D8)
-                )
-            }
-        }
-
         if (essentialTabs.isNotEmpty()) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -1583,18 +1869,23 @@ private fun EssentialTabsGridSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NewTabSwipeableRow(
     openTabsCount: Int,
     showClearButton: Boolean,
     isLiquidGlass: Boolean,
+    customSearchEngines: List<CustomSearchEngineEntity>,
     onCreateNewTab: () -> Unit,
+    onNewTabWithSearchOption: (searchEngineId: String?, isPrivateSearch: Boolean) -> Unit,
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit,
     onClearUnpinnedTabs: () -> Unit
 ) {
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val animatedOffset by animateFloatAsState(targetValue = dragOffsetX, label = "new_tab_swipe")
+    var showSearchOptionsMenu by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         HorizontalDivider(
@@ -1602,81 +1893,155 @@ private fun NewTabSwipeableRow(
             thickness = 1.dp,
             modifier = Modifier.padding(vertical = 2.dp)
         )
-        Surface(
-            onClick = onCreateNewTab,
-            shape = RoundedCornerShape(8.dp),
-            color = if (isLiquidGlass) Color.White.copy(alpha = 0.10f) else Color(0xFF141417),
-            border = BorderStroke(
-                1.dp,
-                if (isLiquidGlass) Color.White.copy(alpha = 0.25f) else Color(0xFF222226)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .offset { IntOffset(animatedOffset.roundToInt(), 0) }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (dragOffsetX < -75f) {
-                                onSwipeLeft()
-                            } else if (dragOffsetX > 75f) {
-                                onSwipeRight()
-                            }
-                            dragOffsetX = 0f
-                        },
-                        onDragCancel = { dragOffsetX = 0f },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-140f, 140f)
-                        }
-                    )
-                }
-                .testTag("sidebar_new_tab_button")
-        ) {
-            Row(
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isLiquidGlass) Color.White.copy(alpha = 0.10f) else Color(0xFF141417),
+                border = BorderStroke(
+                    1.dp,
+                    if (isLiquidGlass) Color.White.copy(alpha = 0.25f) else Color(0xFF222226)
+                ),
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "New Tab",
-                        tint = Color(0xFFF4F4F6),
-                        modifier = Modifier.size(16.dp)
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .offset { IntOffset(animatedOffset.roundToInt(), 0) }
+                    .clip(RoundedCornerShape(8.dp))
+                    .combinedClickable(
+                        onClick = onCreateNewTab,
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showSearchOptionsMenu = true
+                        }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "New Tab",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFF4F4F6)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (dragOffsetX < -75f) {
+                                    onSwipeLeft()
+                                } else if (dragOffsetX > 75f) {
+                                    onSwipeRight()
+                                }
+                                dragOffsetX = 0f
+                            },
+                            onDragCancel = { dragOffsetX = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-140f, 140f)
+                            }
+                        )
+                    }
+                    .testTag("sidebar_new_tab_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "New Tab (Long press for search engines)",
+                            tint = Color(0xFFF4F4F6),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "New Tab",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFF4F4F6)
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ShadeGlassIcon(
+                            tint = Color(0xFFA1A1AA),
+                            size = 13.dp
+                        )
+                        if (openTabsCount > 1 && showClearButton) {
+                            IconButton(
+                                onClick = onClearUnpinnedTabs,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .testTag("clear_unpinned_tabs_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteSweep,
+                                    contentDescription = "Clear tabs",
+                                    tint = Color(0xFFA1A1AA),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = showSearchOptionsMenu,
+                onDismissRequest = { showSearchOptionsMenu = false },
+                containerColor = Color(0xFF141417),
+                modifier = Modifier.testTag("new_tab_search_options_menu")
+            ) {
+                Text(
+                    text = "Quick Search (One-Time)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFA1A1AA),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+                DropdownMenuItem(
+                    text = { Text("Private Search", color = Color(0xFFF4F4F6)) },
+                    leadingIcon = {
+                        ShadeGlassIcon(tint = Color(0xFFC084FC), size = 16.dp)
+                    },
+                    onClick = {
+                        showSearchOptionsMenu = false
+                        onNewTabWithSearchOption(null, true)
+                    },
+                    modifier = Modifier.testTag("new_tab_option_private_search")
+                )
+                HorizontalDivider(color = Color(0xFF27272A))
+                SearchEngine.entries.forEach { engine ->
+                    DropdownMenuItem(
+                        text = { Text(engine.label, color = Color(0xFFF4F4F6)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            showSearchOptionsMenu = false
+                            onNewTabWithSearchOption(engine.id, false)
+                        },
+                        modifier = Modifier.testTag("new_tab_option_engine_${engine.id}")
                     )
                 }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ShadeGlassIcon(
-                        tint = Color(0xFFA1A1AA),
-                        size = 13.dp
-                    )
-                    if (openTabsCount > 1 && showClearButton) {
-                        IconButton(
-                            onClick = onClearUnpinnedTabs,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .testTag("clear_unpinned_tabs_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteSweep,
-                                contentDescription = "Clear tabs",
-                                tint = Color(0xFFA1A1AA),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
+                if (customSearchEngines.isNotEmpty()) {
+                    HorizontalDivider(color = Color(0xFF27272A))
+                    customSearchEngines.forEach { customEngine ->
+                        DropdownMenuItem(
+                            text = { Text(customEngine.name, color = Color(0xFFF4F4F6)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Language,
+                                    contentDescription = null,
+                                    tint = Color(0xFF34D399),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            onClick = {
+                                showSearchOptionsMenu = false
+                                onNewTabWithSearchOption(customEngine.id, false)
+                            },
+                            modifier = Modifier.testTag("new_tab_option_engine_${customEngine.id}")
+                        )
                     }
                 }
             }
@@ -1710,6 +2075,7 @@ private fun SwipeableVerticalTabRow(
     onToggleEssential: () -> Unit,
     onMoveToWorkspace: (String) -> Unit,
     onSaveOffline: () -> Unit = {},
+    onSetFolder: () -> Unit = {},
     onStartDrag: () -> Unit,
     onDragDeltaY: (Float) -> Unit,
     onEndDrag: () -> Unit
@@ -1727,7 +2093,13 @@ private fun SwipeableVerticalTabRow(
     ) {
         if (abs(animatedOffsetX) > 12f) {
             val isRight = animatedOffsetX > 0f
-            val actionLabel = if (isRight) swipeRightAction.label else swipeLeftAction.label
+            val rawAction = if (isRight) swipeRightAction else swipeLeftAction
+            val effectiveAction = if (tab.isPinned && rawAction == TabSwipeAction.CLOSE) {
+                TabSwipeAction.UNLOAD
+            } else {
+                rawAction
+            }
+            val actionLabel = effectiveAction.label
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1912,7 +2284,8 @@ private fun SwipeableVerticalTabRow(
             onToggleEssential = onToggleEssential,
             onTogglePin = onTogglePin,
             onMoveToWorkspace = onMoveToWorkspace,
-            onSaveOffline = onSaveOffline
+            onSaveOffline = onSaveOffline,
+            onSetFolder = onSetFolder
         )
     }
 }
@@ -1930,7 +2303,8 @@ private fun TabContextMenu(
     onToggleEssential: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToWorkspace: (String) -> Unit,
-    onSaveOffline: () -> Unit = {}
+    onSaveOffline: () -> Unit = {},
+    onSetFolder: () -> Unit = {}
 ) {
     var showWorkspaceSubMenu by remember { mutableStateOf(false) }
 
@@ -1999,20 +2373,22 @@ private fun TabContextMenu(
                     onDismiss()
                 }
             )
-            DropdownMenuItem(
-                text = { Text(if (tab.isEssential) "Remove from Essentials" else "Add to Essentials") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (tab.isEssential) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp)
-                    )
-                },
-                onClick = {
-                    onToggleEssential()
-                    onDismiss()
-                }
-            )
+            if (!tab.isEssential) {
+                DropdownMenuItem(
+                    text = { Text("Add to Essentials") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.StarBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = {
+                        onToggleEssential()
+                        onDismiss()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text(if (tab.isBookmarked) "Remove Bookmark" else "Bookmark Tab") },
                 leadingIcon = {
@@ -2027,6 +2403,23 @@ private fun TabContextMenu(
                     onDismiss()
                 }
             )
+            if (!tab.isEssential && !tab.isPinned) {
+                DropdownMenuItem(
+                    text = { Text(if (tab.folderName.isNotBlank()) "Folder: ${tab.folderName}" else "Move to Folder...") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        onSetFolder()
+                    },
+                    modifier = Modifier.testTag("tab_ctx_set_folder")
+                )
+            }
             if (workspaces.size > 1) {
                 DropdownMenuItem(
                     text = { Text("Move to Workspace...") },
@@ -2041,20 +2434,39 @@ private fun TabContextMenu(
                 )
             }
             HorizontalDivider(color = Color(0xFF222226))
-            DropdownMenuItem(
-                text = { Text("Close Tab") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp)
-                    )
-                },
-                onClick = {
-                    onClose()
-                    onDismiss()
-                }
-            )
+            if (tab.isEssential) {
+                DropdownMenuItem(
+                    text = { Text("Remove from Essentials") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.StarBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = {
+                        onToggleEssential()
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("tab_ctx_remove_essential")
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text("Close Tab") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = {
+                        onClose()
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("tab_ctx_close_tab")
+                )
+            }
         } else {
             workspaces.filter { it.id != tab.workspaceId }.forEach { ws ->
                 DropdownMenuItem(
@@ -2088,6 +2500,7 @@ private fun SidebarBottomFooterBar(
     activeWorkspaceId: String,
     mediaPlaybackState: MediaPlaybackState,
     enabledTools: List<SidebarToolItem>,
+    isMinimalMode: Boolean = false,
     showQuickToolsSection: Boolean,
     showWorkspacesSection: Boolean,
     isSplitView: Boolean,
@@ -2113,6 +2526,7 @@ private fun SidebarBottomFooterBar(
     onToggleMediaMute: () -> Unit = {},
     onSeekMediaBy: (Long) -> Unit = {},
     onSelectMediaTab: () -> Unit,
+    onOpenMediaInGlance: () -> Unit = {},
     onDismissMediaBar: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -2444,6 +2858,36 @@ private fun SidebarBottomFooterBar(
                         Surface(
                             onClick = {
                                 showExtendedMediaOptions = false
+                                onOpenMediaInGlance()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF202026),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("media_ext_at_a_glance_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = "Open At a Glance",
+                                    tint = Color(0xFF8AB4F8)
+                                )
+                                Text(
+                                    text = "Open At a Glance",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFF4F4F6)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                showExtendedMediaOptions = false
                                 onOpenMediaCapture()
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -2519,13 +2963,48 @@ private fun SidebarBottomFooterBar(
         )
 
         // Workspaces / Spaces Switcher placed directly above the Bottom Toolbar.
-        // When AI Side Panel is toggled on, shrink the space switcher a bit and place the AI icon next to it.
-        if (showWorkspacesSection) {
+        // In Minimal Side Panel mode: render ONLY Box (left) + Space Switcher (middle) + AI (right),
+        // and leave top and bottom toolbars completely empty.
+        if (isMinimalMode || showWorkspacesSection) {
+            val shrinkSwitcher = isMinimalMode || showAiButton
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isMinimalMode) {
+                    Surface(
+                        onClick = onToggleBoxMode,
+                        shape = RoundedCornerShape(8.dp),
+                        color = when {
+                            isBoxModeActive && isLiquidGlass -> Color.White.copy(alpha = 0.26f)
+                            isBoxModeActive -> Color(0xFF27272D)
+                            isLiquidGlass -> Color.White.copy(alpha = 0.08f)
+                            else -> Color(0xFF101013)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isBoxModeActive -> Color(0xFFE4E4E7)
+                                isLiquidGlass -> Color.White.copy(alpha = 0.22f)
+                                else -> Color(0xFF222226)
+                            }
+                        ),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("quick_tool_archive_box")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Inventory2,
+                                contentDescription = "Box (Offline, Downloads, Bookmarks, Spaces, History)",
+                                tint = if (isBoxModeActive) Color.White else Color(0xFFD4D4D8),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -2536,9 +3015,9 @@ private fun SidebarBottomFooterBar(
                             if (isLiquidGlass) Color.White.copy(alpha = 0.22f) else Color(0xFF222226),
                             RoundedCornerShape(8.dp)
                         )
-                        .padding(if (showAiButton) 3.dp else 4.dp)
+                        .padding(if (shrinkSwitcher) 3.dp else 4.dp)
                         .testTag("sidebar_workspaces_switcher"),
-                    horizontalArrangement = Arrangement.spacedBy(if (showAiButton) 2.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (shrinkSwitcher) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     workspaces.forEach { ws ->
@@ -2553,29 +3032,29 @@ private fun SidebarBottomFooterBar(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(if (showAiButton) 28.dp else 30.dp)
+                                .height(if (shrinkSwitcher) 28.dp else 30.dp)
                                 .testTag("sidebar_ws_chip_${ws.id}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = if (showAiButton) 4.dp else 6.dp),
+                                modifier = Modifier.padding(horizontal = if (shrinkSwitcher) 4.dp else 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
                                 if (ws.isPrivate) {
                                     ShadeGlassIcon(
                                         tint = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFA1A1AA),
-                                        size = if (showAiButton) 13.dp else 14.dp
+                                        size = if (shrinkSwitcher) 13.dp else 14.dp
                                     )
                                 } else {
                                     Icon(
                                         imageVector = workspaceIconForKey(ws.iconKey),
                                         contentDescription = ws.name,
                                         tint = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFA1A1AA),
-                                        modifier = Modifier.size(if (showAiButton) 13.dp else 14.dp)
+                                        modifier = Modifier.size(if (shrinkSwitcher) 13.dp else 14.dp)
                                     )
                                 }
-                                if (workspaces.size <= 2) {
-                                    Spacer(modifier = Modifier.width(if (showAiButton) 4.dp else 6.dp))
+                                if (workspaces.size <= 2 && !isMinimalMode) {
+                                    Spacer(modifier = Modifier.width(if (shrinkSwitcher) 4.dp else 6.dp))
                                     Text(
                                         text = ws.name,
                                         style = MaterialTheme.typography.labelSmall,
@@ -2592,7 +3071,7 @@ private fun SidebarBottomFooterBar(
                         shape = RoundedCornerShape(6.dp),
                         color = Color.Transparent,
                         modifier = Modifier
-                            .size(if (showAiButton) 26.dp else 30.dp)
+                            .size(if (shrinkSwitcher) 26.dp else 30.dp)
                             .testTag("manage_workspaces_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -2600,13 +3079,13 @@ private fun SidebarBottomFooterBar(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "Manage Workspaces",
                                 tint = Color(0xFFD4D4D8),
-                                modifier = Modifier.size(if (showAiButton) 14.dp else 15.dp)
+                                modifier = Modifier.size(if (shrinkSwitcher) 14.dp else 15.dp)
                             )
                         }
                     }
                 }
 
-                if (showAiButton) {
+                if (isMinimalMode || showAiButton) {
                     Surface(
                         onClick = onToggleAiPanel,
                         shape = RoundedCornerShape(8.dp),
@@ -2641,8 +3120,8 @@ private fun SidebarBottomFooterBar(
             }
         }
 
-        // Bottom Toolbar Row positioned at the very bottom of the Side Panel
-        if (showQuickToolsSection) {
+        // Bottom Toolbar Row positioned at the very bottom of the Side Panel (hidden in Minimal Side Panel mode)
+        if (!isMinimalMode && showQuickToolsSection) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

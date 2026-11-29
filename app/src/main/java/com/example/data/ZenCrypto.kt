@@ -21,9 +21,13 @@ object ZenCrypto {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     const val PREFIX = "zenenc:v1:"
 
+    @androidx.annotation.VisibleForTesting
+    internal var overrideKeyForTesting: SecretKey? = null
+
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
 
     private fun getOrCreateKey(): SecretKey {
+        overrideKeyForTesting?.let { return it }
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)

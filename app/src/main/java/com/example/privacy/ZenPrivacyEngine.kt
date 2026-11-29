@@ -4,9 +4,67 @@ import android.net.Uri
 import com.example.data.BlockedTrackerEvent
 import com.example.data.CustomSearchEngineEntity
 import com.example.data.PrivacyConfig
+import com.example.data.ReadingFont
+import com.example.data.ReadingTheme
 import com.example.data.SearchEngine
 
 object ZenPrivacyEngine {
+
+    val READER_MODE_CSS: String = buildReaderModeCss()
+
+    fun buildReaderModeCss(
+        theme: ReadingTheme = ReadingTheme.DARK,
+        fontSizeSp: Int = 19,
+        font: ReadingFont = ReadingFont.SERIF
+    ): String {
+        val clampedSize = fontSizeSp.coerceIn(14, 28)
+        return """
+            header, nav, footer, aside, .sidebar, .ads, .ad-banner, .social-share, .comments, [role="banner"], [role="navigation"] { display: none !important; }
+            html {
+                background-color: ${theme.bgHex} !important;
+            }
+            body {
+                max-width: 680px !important;
+                margin: 0 auto !important;
+                padding: 28px 20px 96px 20px !important;
+                background-color: ${theme.bgHex} !important;
+                color: ${theme.textHex} !important;
+                font-family: ${font.cssFamily} !important;
+                font-size: ${clampedSize}px !important;
+                line-height: 1.78 !important;
+            }
+            p, li, blockquote, article, section, main {
+                color: ${theme.textHex} !important;
+                font-family: ${font.cssFamily} !important;
+                font-size: ${clampedSize}px !important;
+                line-height: 1.78 !important;
+            }
+            h1, h2, h3, h4 {
+                color: ${theme.headingHex} !important;
+                font-family: ${font.cssFamily} !important;
+                line-height: 1.32 !important;
+            }
+            a { color: ${theme.linkHex} !important; text-decoration: underline !important; }
+            img, video { max-width: 100% !important; height: auto !important; border-radius: 8px !important; }
+        """.trimIndent()
+    }
+
+    fun buildForceDarkCss(): String = """
+        html {
+            filter: invert(0.92) hue-rotate(180deg) !important;
+            background: #111114 !important;
+        }
+        img, video, picture, svg, canvas, iframe, [style*="background-image"] {
+            filter: invert(1) hue-rotate(180deg) !important;
+        }
+    """.trimIndent()
+
+    fun buildPageZoomCss(zoomPercent: Int): String {
+        val clamped = zoomPercent.coerceIn(50, 200)
+        if (clamped == 100) return ""
+        val factor = String.format(java.util.Locale.US, "%.2f", clamped / 100f)
+        return "html, body { zoom: $factor !important; }"
+    }
 
     private val TRACKER_DOMAINS = setOf(
         "doubleclick.net",
@@ -215,7 +273,8 @@ object ZenPrivacyEngine {
         privacyConfig: PrivacyConfig,
         isPrivateContext: Boolean = false,
         customEngines: List<CustomSearchEngineEntity> = emptyList(),
-        fakeSearchTrigger: String = "? : who is the main character"
+        fakeSearchTrigger: String = "? : who is the main character",
+        overrideSearchEngineId: String? = null
     ): SanitizedUrlResult {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty() || trimmed.equals("zen://home", ignoreCase = true)) {
@@ -250,7 +309,7 @@ object ZenPrivacyEngine {
             }
         } else {
             val encoded = Uri.encode(trimmed)
-            val activeEngineId = if (isPrivateContext) {
+            val activeEngineId = overrideSearchEngineId?.takeIf { it.isNotBlank() } ?: if (isPrivateContext) {
                 privacyConfig.privateSearchEngineId
             } else {
                 privacyConfig.normalSearchEngineId
@@ -527,7 +586,12 @@ object ZenPrivacyEngine {
         fingerprintProtection: Boolean,
         readerModeActive: Boolean,
         customCssPayload: String,
-        customJsPayload: String = ""
+        customJsPayload: String = "",
+        readingTheme: ReadingTheme = ReadingTheme.DARK,
+        readingFontSizeSp: Int = 19,
+        readingFont: ReadingFont = ReadingFont.SERIF,
+        forceDarkWebpages: Boolean = false,
+        pageZoomPercent: Int = 100
     ): String {
         val sb = StringBuilder()
         sb.append("(function() { try {")
@@ -698,29 +762,17 @@ object ZenPrivacyEngine {
                 }
                 """.trimIndent()
             )
+            if (forceDarkWebpages && !readerModeActive) {
+                append(" ")
+                append(buildForceDarkCss())
+            }
+            if (pageZoomPercent != 100) {
+                append(" ")
+                append(buildPageZoomCss(pageZoomPercent))
+            }
             if (readerModeActive) {
-                append(
-                    """
-                    header, nav, footer, aside, .sidebar, .ads, .ad-banner, .social-share, .comments { display: none !important; }
-                    body {
-                        max-width: 680px !important;
-                        margin: 0 auto !important;
-                        padding: 28px 20px 80px 20px !important;
-                        background-color: #121217 !important;
-                        color: #ECECF4 !important;
-                        font-family: Georgia, 'Times New Roman', serif !important;
-                        font-size: 19px !important;
-                        line-height: 1.78 !important;
-                    }
-                    h1, h2, h3 {
-                        color: #FFFFFF !important;
-                        font-family: sans-serif !important;
-                        line-height: 1.3 !important;
-                    }
-                    a { color: #D4D4D8 !important; text-decoration: underline !important; }
-                    img, video { max-width: 100% !important; height: auto !important; border-radius: 8px !important; }
-                    """.trimIndent()
-                )
+                append(" ")
+                append(buildReaderModeCss(readingTheme, readingFontSizeSp, readingFont))
             }
         }
 

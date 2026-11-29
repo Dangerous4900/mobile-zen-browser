@@ -74,66 +74,7 @@ fun ZenMediaCaptureSheet(
     onCopyStreamUrl: (String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val pageTitle = uiState.focusedTab?.title?.takeIf { it.isNotBlank() && it != "Zen Home" } ?: "Current Page"
-    val streams = remember(uiState.detectedMediaStreams) {
-        if (uiState.detectedMediaStreams.isNotEmpty()) {
-            uiState.detectedMediaStreams
-        } else {
-            // Default detected streams for rich experience matching screenshot
-            listOf(
-                DetectedMediaStream(
-                    resolution = "1920×1080",
-                    isBest = true,
-                    format = "HLS",
-                    bitrate = "5.4 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 501,
-                    estimatedSize = "1.6 GB",
-                    url = "https://hydrahd.ws/stream/1080p/index.m3u8"
-                ),
-                DetectedMediaStream(
-                    resolution = "1920×1080",
-                    isBest = false,
-                    format = "HLS",
-                    bitrate = "4.5 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 626,
-                    estimatedSize = "1.3 GB",
-                    url = "https://hydrahd.ws/stream/1080p_alt/index.m3u8"
-                ),
-                DetectedMediaStream(
-                    resolution = "1280×720",
-                    isBest = false,
-                    format = "HLS",
-                    bitrate = "2.8 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 501,
-                    estimatedSize = "840 MB",
-                    url = "https://hydrahd.ws/stream/720p/index.m3u8"
-                ),
-                DetectedMediaStream(
-                    resolution = "1280×720",
-                    isBest = false,
-                    format = "HLS",
-                    bitrate = "2.2 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 626,
-                    estimatedSize = "670 MB",
-                    url = "https://hydrahd.ws/stream/720p_alt/index.m3u8"
-                ),
-                DetectedMediaStream(
-                    resolution = "854×480",
-                    isBest = false,
-                    format = "HLS",
-                    bitrate = "1.2 Mbps",
-                    duration = "41m 43s",
-                    segmentsCount = 626,
-                    estimatedSize = "370 MB",
-                    url = "https://hydrahd.ws/stream/480p/index.m3u8"
-                )
-            )
-        }
-    }
+    val streams = uiState.detectedMediaStreams
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -233,7 +174,7 @@ fun ZenMediaCaptureSheet(
 
             // Section label: "VIDEO"
             Text(
-                text = "VIDEO",
+                text = "CAPTURED STREAMS",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF9CA3AF),
@@ -241,23 +182,60 @@ fun ZenMediaCaptureSheet(
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
             )
 
-            // Stream list
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                items(streams, key = { it.id }) { stream ->
-                    DetectedMediaStreamCard(
-                        stream = stream,
-                        onDownload = {
-                            onDownloadStream(stream)
-                            onDismiss()
-                        },
-                        onCopyUrl = { onCopyStreamUrl(stream.url) }
-                    )
+            if (streams.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1B1B22),
+                    border = BorderStroke(1.dp, Color(0xFF2B2B36)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 28.dp)
+                        .testTag("media_capture_empty_state")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Movie,
+                            contentDescription = null,
+                            tint = Color(0xFF71717A),
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "No playable streams captured yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color(0xFFF4F4F6),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Play any video or audio briefly on this page to detect .mp4, .m3u8 (HLS), .webm, or audio streams.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFA1A1AA)
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(streams, key = { it.id }) { stream ->
+                        DetectedMediaStreamCard(
+                            stream = stream,
+                            onDownload = {
+                                onDownloadStream(stream)
+                                onDismiss()
+                            },
+                            onCopyUrl = { onCopyStreamUrl(stream.url) }
+                        )
+                    }
                 }
             }
         }

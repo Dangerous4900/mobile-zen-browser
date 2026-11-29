@@ -32,6 +32,8 @@ class ZenRepository(
     val passwords: Flow<List<PasswordEntity>> = zenDao.getAllPasswords()
         .onStart { migratePlaintextPasswords() }
         .map { list -> list.map { it.copy(password = ZenCrypto.decrypt(it.password)) } }
+    val sitePermissions: Flow<List<SitePermissionEntity>> = zenDao.getAllSitePermissions()
+    val sitePreferences: Flow<List<SitePreferenceEntity>> = zenDao.getAllSitePreferences()
 
     private object Keys {
         val SIDEBAR_POSITION = stringPreferencesKey("sidebar_position")
@@ -46,6 +48,9 @@ class ZenRepository(
         val SHOW_WORKSPACE_STRIP = booleanPreferencesKey("show_workspace_strip")
         val SHOW_FAVICONS = booleanPreferencesKey("show_favicons")
         val GLASS_INTENSITY = floatPreferencesKey("glass_intensity_v3")
+        val CONTINUOUS_BLUR_ENABLED = booleanPreferencesKey("continuous_blur_enabled")
+        val CUSTOM_DOWNLOAD_LOCATION_URI = stringPreferencesKey("custom_download_location_uri")
+        val CUSTOM_DOWNLOAD_LOCATION_LABEL = stringPreferencesKey("custom_download_location_label")
         val SIDEBAR_OPACITY = floatPreferencesKey("sidebar_opacity")
         val LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         val SIDEBAR_COLOR_MODE = stringPreferencesKey("sidebar_color_mode")
@@ -115,6 +120,14 @@ class ZenRepository(
         val HISTORY_DELETION_INTERVAL = stringPreferencesKey("history_deletion_interval")
         val LAST_ACTIVE_WORKSPACE_ID = stringPreferencesKey("last_active_workspace_id")
         val LAST_ACTIVE_TAB_ID = stringPreferencesKey("last_active_tab_id")
+        val MINIMAL_SIDE_PANEL = booleanPreferencesKey("minimal_side_panel")
+        val READING_THEME = stringPreferencesKey("reading_theme")
+        val READING_FONT_SIZE_SP = intPreferencesKey("reading_font_size_sp")
+        val READING_FONT = stringPreferencesKey("reading_font")
+        val FORCE_DARK_WEBPAGES = booleanPreferencesKey("force_dark_webpages")
+        val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
+        val AUTO_UNLOAD_MINUTES = intPreferencesKey("auto_unload_minutes")
+        val BOTTOM_BAR_SWIPE_TAB_SWITCH = booleanPreferencesKey("bottom_bar_swipe_tab_switch")
     }
 
     val sidebarConfigFlow: Flow<SidebarConfig>? = context?.dataStore?.data?.map { prefs ->
@@ -175,6 +188,10 @@ class ZenRepository(
             } ?: BackSwipeSidebarMode.LEFT_SIDEBAR_RIGHT_BACK,
             sidebarUiScale = (prefs[Keys.SIDEBAR_UI_SCALE] ?: 1.0f).coerceIn(0.75f, 1.35f),
             glassBlurIntensity = prefs[Keys.GLASS_INTENSITY] ?: 0.50f,
+            continuousBlurEnabled = true,
+            minimalSidePanel = prefs[Keys.MINIMAL_SIDE_PANEL] ?: false,
+            customDownloadLocationUri = prefs[Keys.CUSTOM_DOWNLOAD_LOCATION_URI]?.takeIf { it.isNotBlank() },
+            customDownloadLocationLabel = prefs[Keys.CUSTOM_DOWNLOAD_LOCATION_LABEL]?.takeIf { it.isNotBlank() } ?: "Default (Downloads)",
             sidebarOpacity = prefs[Keys.SIDEBAR_OPACITY] ?: 0.85f,
             liquidGlassEnabled = prefs[Keys.LIQUID_GLASS_ENABLED] ?: false,
             sidebarColorMode = prefs[Keys.SIDEBAR_COLOR_MODE]?.let {
@@ -218,6 +235,13 @@ class ZenRepository(
             hideEdgeBarInCompactMode = prefs[Keys.HIDE_EDGE_BAR_COMPACT] ?: false,
             hideEdgeBarAlways = prefs[Keys.HIDE_EDGE_BAR_ALWAYS] ?: false,
             openLinksInGlanceAutomatically = prefs[Keys.OPEN_LINKS_IN_GLANCE_AUTO] ?: false,
+            readingTheme = prefs[Keys.READING_THEME]?.let { ReadingTheme.fromId(it) } ?: ReadingTheme.DARK,
+            readingFontSizeSp = (prefs[Keys.READING_FONT_SIZE_SP] ?: 19).coerceIn(14, 28),
+            readingFont = prefs[Keys.READING_FONT]?.let { ReadingFont.fromId(it) } ?: ReadingFont.SERIF,
+            forceDarkWebpages = prefs[Keys.FORCE_DARK_WEBPAGES] ?: false,
+            pageZoomPercent = (prefs[Keys.PAGE_ZOOM_PERCENT] ?: 100).coerceIn(50, 200),
+            autoUnloadMinutes = (prefs[Keys.AUTO_UNLOAD_MINUTES] ?: 0).coerceAtLeast(0),
+            bottomBarSwipeTabSwitch = prefs[Keys.BOTTOM_BAR_SWIPE_TAB_SWITCH] ?: true,
             openInNewTab = prefs[Keys.OPEN_IN_NEW_TAB] ?: false,
             openHistoryInNewTab = prefs[Keys.OPEN_HISTORY_IN_NEW_TAB] ?: true,
             switchToNewTabImmediately = prefs[Keys.SWITCH_TO_NEW_TAB_IMMEDIATELY] ?: false,
@@ -280,6 +304,10 @@ class ZenRepository(
             prefs[Keys.BACK_SWIPE_SIDEBAR_MODE] = config.backSwipeSidebarMode.name
             prefs[Keys.SIDEBAR_UI_SCALE] = config.sidebarUiScale
             prefs[Keys.GLASS_INTENSITY] = config.glassBlurIntensity
+            prefs[Keys.CONTINUOUS_BLUR_ENABLED] = true
+            prefs[Keys.MINIMAL_SIDE_PANEL] = config.minimalSidePanel
+            prefs[Keys.CUSTOM_DOWNLOAD_LOCATION_URI] = config.customDownloadLocationUri ?: ""
+            prefs[Keys.CUSTOM_DOWNLOAD_LOCATION_LABEL] = config.customDownloadLocationLabel
             prefs[Keys.SIDEBAR_OPACITY] = config.sidebarOpacity
             prefs[Keys.LIQUID_GLASS_ENABLED] = config.liquidGlassEnabled
             prefs[Keys.SIDEBAR_COLOR_MODE] = config.sidebarColorMode.name
@@ -309,6 +337,13 @@ class ZenRepository(
             prefs[Keys.HIDE_EDGE_BAR_COMPACT] = config.hideEdgeBarInCompactMode
             prefs[Keys.HIDE_EDGE_BAR_ALWAYS] = config.hideEdgeBarAlways
             prefs[Keys.OPEN_LINKS_IN_GLANCE_AUTO] = config.openLinksInGlanceAutomatically
+            prefs[Keys.READING_THEME] = config.readingTheme.id
+            prefs[Keys.READING_FONT_SIZE_SP] = config.readingFontSizeSp
+            prefs[Keys.READING_FONT] = config.readingFont.id
+            prefs[Keys.FORCE_DARK_WEBPAGES] = config.forceDarkWebpages
+            prefs[Keys.PAGE_ZOOM_PERCENT] = config.pageZoomPercent
+            prefs[Keys.AUTO_UNLOAD_MINUTES] = config.autoUnloadMinutes
+            prefs[Keys.BOTTOM_BAR_SWIPE_TAB_SWITCH] = config.bottomBarSwipeTabSwitch
             prefs[Keys.OPEN_IN_NEW_TAB] = config.openInNewTab
             prefs[Keys.OPEN_HISTORY_IN_NEW_TAB] = config.openHistoryInNewTab
             prefs[Keys.SWITCH_TO_NEW_TAB_IMMEDIATELY] = config.switchToNewTabImmediately
@@ -327,6 +362,13 @@ class ZenRepository(
             prefs[Keys.ENABLED_SIDEBAR_TOOLS] = config.enabledSidebarTools.joinToString(",") { it.id }
             prefs[Keys.ENABLED_TOP_TOOLBAR_TOOLS] = config.enabledTopToolbarTools.joinToString(",") { it.id }
             prefs[Keys.PINNED_EXTENSION_IDS] = config.pinnedExtensionIds.joinToString(",")
+        }
+        syncDownloadLocationToPrefs(config.customDownloadLocationUri, config.customDownloadLocationLabel)
+    }
+
+    fun syncDownloadLocationToPrefs(uri: String?, label: String) {
+        context?.let {
+            com.example.downloads.ZenDownloader.setCustomDownloadLocation(it, uri, label)
         }
     }
 
@@ -1145,7 +1187,26 @@ class ZenRepository(
 
     suspend fun insertPassword(password: PasswordEntity) {
         val encrypted = ZenCrypto.encrypt(password.password) ?: return
-        zenDao.insertPassword(password.copy(password = encrypted, updatedAt = System.currentTimeMillis()))
+        val normalizedDomain = password.domain.trim().lowercase()
+        val normalizedUser = password.username.trim()
+        val existing = zenDao.getPasswordsForDomain(normalizedDomain)
+            .firstOrNull { it.username.equals(normalizedUser, ignoreCase = true) }
+        val row = if (existing != null) {
+            existing.copy(
+                url = password.url.ifBlank { existing.url },
+                username = normalizedUser.ifBlank { existing.username },
+                password = encrypted,
+                updatedAt = System.currentTimeMillis()
+            )
+        } else {
+            password.copy(
+                domain = normalizedDomain,
+                username = normalizedUser,
+                password = encrypted,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+        zenDao.insertPassword(row)
     }
 
     private var passwordMigrationDone = false
@@ -1166,4 +1227,40 @@ class ZenRepository(
 
     suspend fun clearAllPasswords() =
         zenDao.clearAllPasswords()
+
+    // Site Permissions & Preferences
+    suspend fun getSitePermission(domain: String, permissionType: String): SitePermissionEntity? =
+        zenDao.getSitePermission(domain.trim().lowercase(), permissionType)
+
+    suspend fun saveSitePermission(domain: String, permissionType: String, decision: String) {
+        val cleanDomain = domain.trim().lowercase()
+        if (cleanDomain.isBlank()) return
+        zenDao.insertSitePermission(
+            SitePermissionEntity(
+                id = "${cleanDomain}::$permissionType",
+                domain = cleanDomain,
+                permissionType = permissionType,
+                decision = decision,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteSitePermission(id: String) =
+        zenDao.deleteSitePermission(id)
+
+    suspend fun clearSitePermissionsForDomain(domain: String) =
+        zenDao.clearSitePermissionsForDomain(domain.trim().lowercase())
+
+    suspend fun getSitePreference(domain: String): SitePreferenceEntity? =
+        zenDao.getSitePreference(domain.trim().lowercase())
+
+    suspend fun saveSitePreference(pref: SitePreferenceEntity) {
+        val cleanDomain = pref.domain.trim().lowercase()
+        if (cleanDomain.isBlank()) return
+        zenDao.insertSitePreference(pref.copy(domain = cleanDomain, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteSitePreference(domain: String) =
+        zenDao.deleteSitePreference(domain.trim().lowercase())
 }

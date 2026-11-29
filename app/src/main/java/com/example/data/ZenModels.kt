@@ -10,8 +10,16 @@ data class WorkspaceEntity(
     val iconKey: String,
     val accentThemeId: String,
     val sortOrder: Int,
-    val isPrivate: Boolean = false
-)
+    val isPrivate: Boolean = false,
+    val containerId: String = "",
+    val isContainerIsolated: Boolean = true
+) {
+    fun effectiveContainerId(): String? = when {
+        isPrivate -> null
+        !isContainerIsolated -> "zen_shared_default"
+        else -> containerId.ifBlank { "zen_ws_$id" }
+    }
+}
 
 @Entity(tableName = "tabs")
 data class TabEntity(
@@ -25,7 +33,8 @@ data class TabEntity(
     val isUnloaded: Boolean = false,
     val isPrivate: Boolean = false,
     val sortOrder: Int = 0,
-    val lastAccessed: Long = System.currentTimeMillis()
+    val lastAccessed: Long = System.currentTimeMillis(),
+    val folderName: String = ""
 )
 
 @Entity(tableName = "zen_mods")
@@ -127,6 +136,55 @@ data class PasswordEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "site_permissions")
+data class SitePermissionEntity(
+    @PrimaryKey val id: String,
+    val domain: String,
+    val permissionType: String,
+    val decision: String, // ALLOW | DENY
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "site_preferences")
+data class SitePreferenceEntity(
+    @PrimaryKey val domain: String,
+    val zoomPercent: Int? = null,
+    val forceDark: Boolean? = null,
+    val openExternalApp: Boolean? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+enum class ReadingTheme(
+    val id: String,
+    val label: String,
+    val bgHex: String,
+    val textHex: String,
+    val headingHex: String,
+    val linkHex: String
+) {
+    DARK("dark", "Dark", "#121217", "#ECECF4", "#FFFFFF", "#93C5FD"),
+    SEPIA("sepia", "Sepia", "#F4ECD8", "#3B2F21", "#1F160D", "#8B4513"),
+    LIGHT("light", "Light", "#FAFAFC", "#18181B", "#09090B", "#2563EB");
+
+    companion object {
+        fun fromId(id: String): ReadingTheme = entries.find { it.id.equals(id, true) } ?: DARK
+    }
+}
+
+enum class ReadingFont(
+    val id: String,
+    val label: String,
+    val cssFamily: String
+) {
+    SERIF("serif", "Serif", "Georgia, 'Times New Roman', serif"),
+    SANS("sans", "Sans", "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"),
+    MONO("mono", "Mono", "'SFMono-Regular', Consolas, 'Liberation Mono', monospace");
+
+    companion object {
+        fun fromId(id: String): ReadingFont = entries.find { it.id.equals(id, true) } ?: SERIF
+    }
+}
 
 enum class SidebarPosition {
     LEFT, RIGHT
@@ -404,6 +462,10 @@ data class SidebarConfig(
     val sidebarUiScale: Float = 1.0f,
     // Side Panel Blur (Default 50% = 0.5f), Opacity (Default 85% = 0.85f), Liquid Glass mode, and Side Panel Color
     val glassBlurIntensity: Float = 0.50f,
+    val continuousBlurEnabled: Boolean = true,
+    val minimalSidePanel: Boolean = false,
+    val customDownloadLocationUri: String? = null,
+    val customDownloadLocationLabel: String = "Default (Downloads)",
     val sidebarOpacity: Float = 0.85f,
     val liquidGlassEnabled: Boolean = false,
     val sidebarColorMode: SidebarColorMode = SidebarColorMode.NORMAL,
@@ -438,6 +500,13 @@ data class SidebarConfig(
     val hideEdgeBarInCompactMode: Boolean = false,
     val hideEdgeBarAlways: Boolean = false,
     val openLinksInGlanceAutomatically: Boolean = false,
+    val readingTheme: ReadingTheme = ReadingTheme.DARK,
+    val readingFontSizeSp: Int = 19,
+    val readingFont: ReadingFont = ReadingFont.SERIF,
+    val forceDarkWebpages: Boolean = false,
+    val pageZoomPercent: Int = 100,
+    val autoUnloadMinutes: Int = 0,
+    val bottomBarSwipeTabSwitch: Boolean = true,
     val sectionOrder: List<SidebarSectionType> = listOf(
         SidebarSectionType.ESSENTIALS,
         SidebarSectionType.PINNED,
@@ -503,14 +572,17 @@ data class OfflinePageEntity(
 )
 
 enum class SuggestionType {
+    OPEN_TAB,
     SEARCH_QUERY,
     HISTORY,
-    BOOKMARK
+    BOOKMARK,
+    CALCULATOR
 }
 
 data class SearchSuggestionItem(
     val title: String,
     val subtitle: String? = null,
     val target: String,
-    val type: SuggestionType = SuggestionType.SEARCH_QUERY
+    val type: SuggestionType = SuggestionType.SEARCH_QUERY,
+    val tabId: String? = null
 )

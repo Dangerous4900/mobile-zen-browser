@@ -173,6 +173,35 @@ interface ZenDao {
 
     @Query("DELETE FROM passwords")
     suspend fun clearAllPasswords()
+
+    // Site Permissions
+    @Query("SELECT * FROM site_permissions ORDER BY domain ASC, permissionType ASC")
+    fun getAllSitePermissions(): Flow<List<SitePermissionEntity>>
+
+    @Query("SELECT * FROM site_permissions WHERE lower(domain) = lower(:domain) AND permissionType = :permissionType LIMIT 1")
+    suspend fun getSitePermission(domain: String, permissionType: String): SitePermissionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSitePermission(permission: SitePermissionEntity)
+
+    @Query("DELETE FROM site_permissions WHERE id = :id")
+    suspend fun deleteSitePermission(id: String)
+
+    @Query("DELETE FROM site_permissions WHERE lower(domain) = lower(:domain)")
+    suspend fun clearSitePermissionsForDomain(domain: String)
+
+    // Site Preferences (Per-site Zoom, Force Dark, External App opening)
+    @Query("SELECT * FROM site_preferences ORDER BY domain ASC")
+    fun getAllSitePreferences(): Flow<List<SitePreferenceEntity>>
+
+    @Query("SELECT * FROM site_preferences WHERE lower(domain) = lower(:domain) LIMIT 1")
+    suspend fun getSitePreference(domain: String): SitePreferenceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSitePreference(pref: SitePreferenceEntity)
+
+    @Query("DELETE FROM site_preferences WHERE lower(domain) = lower(:domain)")
+    suspend fun deleteSitePreference(domain: String)
 }
 
 @Database(
@@ -186,9 +215,11 @@ interface ZenDao {
         HistoryEntryEntity::class,
         DownloadItemEntity::class,
         OfflinePageEntity::class,
-        PasswordEntity::class
+        PasswordEntity::class,
+        SitePermissionEntity::class,
+        SitePreferenceEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class ZenDatabase : RoomDatabase() {

@@ -36,9 +36,12 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -60,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1103,8 +1107,19 @@ private fun BoxBookmarksList(
         if (searchQuery.isBlank()) bookmarks
         else bookmarks.filter {
             it.title.contains(searchQuery, ignoreCase = true) ||
-                it.url.contains(searchQuery, ignoreCase = true)
+                it.url.contains(searchQuery, ignoreCase = true) ||
+                it.folderName.contains(searchQuery, ignoreCase = true)
         }
+    }
+    val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
+    val folderGroups = remember(filtered) {
+        filtered
+            .filter { it.folderName.isNotBlank() }
+            .groupBy { it.folderName.trim() }
+            .toSortedMap(String.CASE_INSENSITIVE_ORDER)
+    }
+    val unfoldered = remember(filtered) {
+        filtered.filter { it.folderName.isBlank() }
     }
 
     LazyColumn(
@@ -1156,70 +1171,140 @@ private fun BoxBookmarksList(
                 )
             }
         } else {
-            items(filtered, key = { it.id }) { tab ->
-                val host = ZenPrivacyEngine.extractHostDisplay(tab.url)
-                val letter = (tab.title.firstOrNull() ?: host.firstOrNull() ?: 'B').uppercase()
-                Surface(
-                    onClick = { onOpenBookmark(tab) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.White.copy(alpha = 0.05f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("box_bookmark_item_${tab.id}")
-                ) {
-                    Row(
+            folderGroups.forEach { (folderTitle, groupTabs) ->
+                val isExpanded = expandedFolders[folderTitle] ?: true
+                item(key = "bm_folder_$folderTitle") {
+                    Surface(
+                        onClick = { expandedFolders[folderTitle] = !isExpanded },
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .heightIn(min = 48.dp)
+                            .testTag("box_bookmark_folder_$folderTitle")
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = letter,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tab.title.ifBlank { host },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFF4F4F6),
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = host.ifBlank { tab.url },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFA1A1AA),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = { onToggleBookmark(tab) },
-                            modifier = Modifier.size(30.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Remove Bookmark",
-                                tint = Color(0xFF71717A),
-                                modifier = Modifier.size(14.dp)
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = Color(0xFF93C5FD),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "$folderTitle (${groupTabs.size})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFF4F4F6),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (isExpanded) "Collapse folder" else "Expand folder",
+                                tint = Color(0xFFA1A1AA),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
+                if (isExpanded) {
+                    items(groupTabs, key = { "folder_${folderTitle}_${it.id}" }) { tab ->
+                        Box(modifier = Modifier.padding(start = 10.dp)) {
+                            BoxBookmarkRow(
+                                tab = tab,
+                                onOpenBookmark = onOpenBookmark,
+                                onToggleBookmark = onToggleBookmark
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(unfoldered, key = { it.id }) { tab ->
+                BoxBookmarkRow(
+                    tab = tab,
+                    onOpenBookmark = onOpenBookmark,
+                    onToggleBookmark = onToggleBookmark
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxBookmarkRow(
+    tab: TabEntity,
+    onOpenBookmark: (TabEntity) -> Unit,
+    onToggleBookmark: (TabEntity) -> Unit
+) {
+    val host = ZenPrivacyEngine.extractHostDisplay(tab.url)
+    val letter = (tab.title.firstOrNull() ?: host.firstOrNull() ?: 'B').uppercase()
+    Surface(
+        onClick = { onOpenBookmark(tab) },
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White.copy(alpha = 0.05f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("box_bookmark_item_${tab.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = letter,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tab.title.ifBlank { host },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFF4F4F6),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = host.ifBlank { tab.url },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFA1A1AA),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = { onToggleBookmark(tab) },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Remove Bookmark",
+                    tint = Color(0xFF71717A),
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }

@@ -7,21 +7,224 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Saves a downloaded response into the public Downloads folder.
- * Android 10+ uses MediaStore (no storage permission needed); older versions write to the Downloads directory.
+ * Saves a downloaded response into either the user's chosen custom folder (SAF tree URI, preset folder,
+ * or full-storage File path) or the public Downloads folder.
  */
 object ZenDownloader {
     private val io = Executors.newCachedThreadPool()
+
+    private const val PREF_FILE = "zen_download_prefs"
+    private const val KEY_LOCATION_URI = "download_location_uri"
+    private const val KEY_LOCATION_LABEL = "download_location_label"
+    const val DEFAULT_LOCATION_LABEL = "Default (Downloads)"
+    const val PRESET_PREFIX = "preset:"
+
+    fun setCustomDownloadLocation(context: Context, uri: String?, label: String) {
+        context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LOCATION_URI, uri ?: "")
+            .putString(KEY_LOCATION_LABEL, label.ifBlank { DEFAULT_LOCATION_LABEL })
+            .apply()
+    }
+
+    fun getCustomDownloadLocationUri(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .getString(KEY_LOCATION_URI, null)
+            ?.takeIf { it.isNotBlank() }
+
+    fun getCustomDownloadLocationLabel(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .getString(KEY_LOCATION_LABEL, DEFAULT_LOCATION_LABEL)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_LOCATION_LABEL
+
+    fun hasAllFilesAccess(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun deriveFolderLabelFromTreeUri(context: Context, treeUri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()
+        if (docId.isNotBlank()) {
+            val parts = docId.split(":", limit = 2)
+            if (parts.size == 2) {
+                val volume = if (parts[0].equals("primary", ignoreCase = true)) "Internal" else parts[0]
+                val subPath = parts[1].trim('/')
+                if (subPath.isNotBlank()) return "$volume/$subPath"
+                return volume
+            }
+            return docId
+        }
+        return runCatching {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Custom Folder"
+    }
+
+    fun parsePresetFolder(customUri: String?): Pair<String, String?>? {
+        if (customUri.isNullOrBlank() || !customUri.startsWith(PRESET_PREFIX)) return null
+        val spec = customUri.removePrefix(PRESET_PREFIX).trim('/')
+        return when {
+            spec.equals("Downloads/Zen Browser", ignoreCase = true) -> Environment.DIRECTORY_DOWNLOADS to "Zen Browser"
+            spec.equals("Documents", ignoreCase = true) -> Environment.DIRECTORY_DOCUMENTS to null
+            spec.equals("Movies", ignoreCase = true) -> Environment.DIRECTORY_MOVIES to null
+            spec.equals("Music", ignoreCase = true) -> Environment.DIRECTORY_MUSIC to null
+            spec.equals("Pictures", ignoreCase = true) -> Environment.DIRECTORY_PICTURES to null
+            else -> Environment.DIRECTORY_DOWNLOADS to spec.ifBlank { null }
+        }
+    }
+
+    private fun uniqueFileInDir(dir: File, fileName: String): File {
+        var file = File(dir, fileName)
+        var n = 1
+        while (file.exists()) {
+            val base = fileName.substringBeforeLast('.', fileName)
+            val ext = fileName.substringAfterLast('.', "")
+            file = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
+            n++
+        }
+        return file
+    }
+
+    fun writeToDestination(
+        context: Context,
+        fileName: String,
+        mimeType: String,
+        writer: (OutputStream) -> Unit
+    ) {
+        val app = context.applicationContext
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+        val customUri = getCustomDownloadLocationUri(app)
+
+        // 1) Custom SAF Tree URI (content://)
+        if (!customUri.isNullOrBlank() && customUri.startsWith("content://")) {
+            val wroteSaf = runCatching {
+                val treeUri = Uri.parse(customUri)
+                val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+                val targetUri = DocumentsContract.createDocument(
+                    app.contentResolver,
+                    parentDocUri,
+                    effectiveMime,
+                    fileName
+                ) ?: throw java.io.IOException("Cannot create document in selected folder")
+                try {
+                    app.contentResolver.openOutputStream(targetUri)?.use { out ->
+                        writer(out)
+                    } ?: throw java.io.IOException("Cannot open output stream")
+                } catch (t: Throwable) {
+                    runCatching { DocumentsContract.deleteDocument(app.contentResolver, targetUri) }
+                    throw t
+                }
+            }.isSuccess
+            if (wroteSaf) return
+        }
+
+        // 2) Preset directory (e.g. Downloads/Zen Browser, Documents, Movies, Music, Pictures)
+        val preset = parsePresetFolder(customUri)
+        if (preset != null) {
+            val (baseDirType, subDir) = preset
+            if (hasAllFilesAccess(app) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val root = Environment.getExternalStoragePublicDirectory(baseDirType)
+                val dir = if (subDir.isNullOrBlank()) root else File(root, subDir)
+                dir.mkdirs()
+                val file = uniqueFileInDir(dir, fileName)
+                try {
+                    file.outputStream().use { out -> writer(out) }
+                    android.media.MediaScannerConnection.scanFile(app, arrayOf(file.absolutePath), null, null)
+                    return
+                } catch (t: Throwable) {
+                    runCatching { file.delete() }
+                    throw t
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relativePath = if (subDir.isNullOrBlank()) baseDirType else "$baseDirType/$subDir"
+                val collectionUri = if (baseDirType == Environment.DIRECTORY_DOWNLOADS) {
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Files.getContentUri("external")
+                }
+                val resolver = app.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val target = runCatching { resolver.insert(collectionUri, values) }.getOrNull()
+                if (target != null) {
+                    try {
+                        resolver.openOutputStream(target)!!.use { out -> writer(out) }
+                        resolver.update(target, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                        return
+                    } catch (t: Throwable) {
+                        runCatching { resolver.delete(target, null, null) }
+                        throw t
+                    }
+                }
+            }
+        }
+
+        // 3) Default public Downloads
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasAllFilesAccess(app)) {
+            val resolver = app.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, effectiveMime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw java.io.IOException("Cannot create file")
+            try {
+                resolver.openOutputStream(target)!!.use { out -> writer(out) }
+                resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(target, null, null) }
+                throw t
+            }
+        } else {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            dir.mkdirs()
+            val file = uniqueFileInDir(dir, fileName)
+            try {
+                file.outputStream().use { out -> writer(out) }
+                android.media.MediaScannerConnection.scanFile(app, arrayOf(file.absolutePath), null, null)
+            } catch (t: Throwable) {
+                runCatching { file.delete() }
+                throw t
+            }
+        }
+    }
 
     private class ActiveDownload(
         val id: String,
@@ -199,41 +402,12 @@ object ZenDownloader {
             }
             val ok = try {
                 input.use { src ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val resolver = app.contentResolver
-                        val values = ContentValues().apply {
-                            put(MediaStore.Downloads.DISPLAY_NAME, ctrl.fileName)
-                            put(MediaStore.Downloads.MIME_TYPE, ctrl.mimeType.ifBlank { "application/octet-stream" })
-                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                            put(MediaStore.Downloads.IS_PENDING, 1)
-                        }
-                        val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                            ?: throw java.io.IOException("Cannot create file")
-                        try {
-                            resolver.openOutputStream(target)!!.use { out -> copy(src, out) }
-                            resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-                        } catch (t: Throwable) {
-                            runCatching { resolver.delete(target, null, null) }
-                            throw t
-                        }
-                    } else {
-                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                        dir.mkdirs()
-                        var file = File(dir, ctrl.fileName)
-                        var n = 1
-                        while (file.exists()) {
-                            val base = ctrl.fileName.substringBeforeLast('.', ctrl.fileName)
-                            val ext = ctrl.fileName.substringAfterLast('.', "")
-                            file = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
-                            n++
-                        }
-                        try {
-                            file.outputStream().use { out -> copy(src, out) }
-                            android.media.MediaScannerConnection.scanFile(app, arrayOf(file.absolutePath), null, null)
-                        } catch (t: Throwable) {
-                            runCatching { file.delete() }
-                            throw t
-                        }
+                    writeToDestination(
+                        context = app,
+                        fileName = ctrl.fileName,
+                        mimeType = ctrl.mimeType
+                    ) { out ->
+                        copy(src, out)
                     }
                 }
                 true

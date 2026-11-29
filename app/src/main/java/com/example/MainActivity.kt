@@ -32,6 +32,8 @@ class MainActivity : FragmentActivity() {
     private var viewModelRef: ZenBrowserViewModel? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var ttsEngine: android.speech.tts.TextToSpeech? = null
+    private var isTtsReady: Boolean = false
     private var biometricErrorMessage by mutableStateOf<String?>(null)
     private var downEdgeCandidate: Int = com.example.ui.BACK_EDGE_NONE
     private var recentCancelledSwipeEdge: Int = com.example.ui.BACK_EDGE_NONE
@@ -100,9 +102,39 @@ class MainActivity : FragmentActivity() {
     }
 
     private var pendingFileResult: ((List<android.net.Uri>) -> Unit)? = null
-    private val fileChooser = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        pendingFileResult?.invoke(uris ?: emptyList())
+    private var pendingAllowMultipleFiles: Boolean = false
+    private val fileChooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val callback = pendingFileResult
+        val allowMultiple = pendingAllowMultipleFiles
         pendingFileResult = null
+        pendingAllowMultipleFiles = false
+        if (callback == null) return@registerForActivityResult
+        if (res.resultCode != android.app.Activity.RESULT_OK) {
+            callback(emptyList())
+            return@registerForActivityResult
+        }
+        val intentData = res.data
+        val uris = linkedSetOf<android.net.Uri>()
+        intentData?.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        }
+        intentData?.data?.let { uris.add(it) }
+        val finalList = when {
+            uris.isEmpty() -> emptyList()
+            !allowMultiple -> listOf(uris.first())
+            else -> uris.toList()
+        }
+        finalList.forEach { uri ->
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+        callback(finalList)
     }
 
     private val pipActionReceiver = object : android.content.BroadcastReceiver() {
@@ -121,10 +153,55 @@ class MainActivity : FragmentActivity() {
             addAction(ACTION_PIP_MUTE)
         }
         ContextCompat.registerReceiver(this, pipActionReceiver, pipFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        com.example.gecko.ZenGeckoManager.filePicker = { _, types, onResult ->
+        com.example.gecko.ZenGeckoManager.cleanupStaleUploadCache(applicationContext)
+        com.example.gecko.ZenGeckoManager.filePicker = { multiple, types, onResult ->
             pendingFileResult?.invoke(emptyList())
             pendingFileResult = onResult
-            try { fileChooser.launch(types) } catch (_: Exception) { pendingFileResult = null; onResult(emptyList()) }
+            pendingAllowMultipleFiles = multiple
+
+            val normalized = com.example.gecko.ZenGeckoManager.normalizeAcceptMimeTypes(types)
+            val primaryType = if (normalized.size == 1) normalized.first() else "*/*"
+
+            val getContentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = primaryType
+                if (normalized.size > 1 && !normalized.contains("*/*")) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, normalized)
+                }
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+            }
+            val openDocIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = primaryType
+                if (normalized.size > 1 && !normalized.contains("*/*")) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, normalized)
+                }
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooserIntent = Intent.createChooser(getContentIntent, "Select file to upload").apply {
+                putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(openDocIntent))
+            }
+            try {
+                fileChooser.launch(chooserIntent)
+            } catch (_: Exception) {
+                try {
+                    fileChooser.launch(openDocIntent)
+                } catch (_: Exception) {
+                    try {
+                        fileChooser.launch(
+                            Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                            }
+                        )
+                    } catch (_: Exception) {
+                        pendingFileResult = null
+                        pendingAllowMultipleFiles = false
+                        onResult(emptyList())
+                    }
+                }
+            }
         }
         enableEdgeToEdge()
         com.example.gecko.ZenGeckoManager.init(applicationContext)
@@ -142,6 +219,138 @@ class MainActivity : FragmentActivity() {
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { _ -> }
+
+            var pendingPermissionCallback by androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf<((Boolean) -> Unit)?>(null)
+            }
+            val geckoPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { grantMap ->
+                val allGranted = grantMap.values.isNotEmpty() && grantMap.values.all { it }
+                val cb = pendingPermissionCallback
+                pendingPermissionCallback = null
+                cb?.invoke(allGranted)
+            }
+
+            val exportPasswordsLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/csv")
+            ) { uri ->
+                if (uri != null) {
+                    val csv = browserViewModel.exportPasswordsCsv()
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                        }
+                        browserViewModel.showBanner("Exported passwords CSV")
+                    }.onFailure {
+                        browserViewModel.showBanner("Failed to export passwords CSV")
+                    }
+                }
+            }
+
+            val exportProfileBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri != null) {
+                    val json = browserViewModel.buildProfileBackupJson()
+                    runCatching {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                        browserViewModel.showBanner("Saved Zen profile backup")
+                    }.onFailure {
+                        browserViewModel.showBanner("Failed to write backup file")
+                    }
+                }
+            }
+
+            val importProfileBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    val raw = runCatching {
+                        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                    if (raw.isNullOrBlank()) {
+                        browserViewModel.showBanner("Could not read selected backup file")
+                    } else {
+                        browserViewModel.restoreProfileBackupJson(raw) { _, msg ->
+                            browserViewModel.showBanner(msg)
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                com.example.gecko.ZenPromptController.androidPermissionRequester = { perms, onRes ->
+                    val missing = perms.filter {
+                        ContextCompat.checkSelfPermission(applicationContext, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    }
+                    if (missing.isEmpty()) {
+                        onRes(true)
+                    } else {
+                        pendingPermissionCallback?.invoke(false)
+                        pendingPermissionCallback = onRes
+                        geckoPermissionLauncher.launch(missing.toTypedArray())
+                    }
+                }
+                com.example.gecko.ZenPromptController.externalUriLauncher = { uri ->
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (ttsEngine == null) {
+                    lateinit var createdTts: android.speech.tts.TextToSpeech
+                    createdTts = android.speech.tts.TextToSpeech(applicationContext) { status ->
+                        isTtsReady = status == android.speech.tts.TextToSpeech.SUCCESS
+                        if (isTtsReady) {
+                            createdTts.language = java.util.Locale.getDefault()
+                            createdTts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {
+                                    mainHandler.post { browserViewModel.setTtsSpeaking(true) }
+                                }
+                                override fun onDone(utteranceId: String?) {
+                                    if (utteranceId == "zen_tts_last") {
+                                        mainHandler.post { browserViewModel.setTtsSpeaking(false) }
+                                    }
+                                }
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(utteranceId: String?) {
+                                    mainHandler.post { browserViewModel.setTtsSpeaking(false) }
+                                }
+                            })
+                        }
+                    }
+                    ttsEngine = createdTts
+                }
+            }
+
+            LaunchedEffect(uiState.ttsPendingArticle) {
+                val article = uiState.ttsPendingArticle ?: return@LaunchedEffect
+                browserViewModel.consumePendingTtsArticle()
+                val engine = ttsEngine
+                if (engine == null || !isTtsReady) {
+                    browserViewModel.showBanner("Text-to-Speech engine initializing...")
+                    return@LaunchedEffect
+                }
+                engine.stop()
+                val fullText = "${article.first}. ${article.second}".trim()
+                val chunks = fullText.chunked(3200).ifEmpty { listOf("") }
+                chunks.forEachIndexed { idx, chunk ->
+                    val mode = if (idx == 0) {
+                        android.speech.tts.TextToSpeech.QUEUE_FLUSH
+                    } else {
+                        android.speech.tts.TextToSpeech.QUEUE_ADD
+                    }
+                    val uttId = if (idx == chunks.lastIndex) "zen_tts_last" else "zen_tts_$idx"
+                    engine.speak(chunk, mode, null, uttId)
+                }
+                browserViewModel.setTtsSpeaking(true)
+            }
 
             // File access: asked once on first launch (media read on Android 13+, storage on older versions).
             val filePermissionLauncher = rememberLauncherForActivityResult(
@@ -253,12 +462,28 @@ class MainActivity : FragmentActivity() {
             ZenBrowserTheme(
                 accentTheme = uiState.activeAccentTheme
             ) {
-                ZenBrowserScreen(
-                    uiState = uiState,
-                    viewModel = browserViewModel,
-                    onTriggerBiometricUnlock = { promptBiometricUnlock() },
-                    biometricErrorMessage = biometricErrorMessage
-                )
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.example.ui.components.LocalZenBackupLaunchers provides com.example.ui.components.ZenBackupLaunchers(
+                        onExportPasswordsCsv = { exportPasswordsLauncher.launch("zen_passwords.csv") },
+                        onExportProfileBackup = { exportProfileBackupLauncher.launch("zen_profile.zenbackup.json") },
+                        onImportProfileBackup = { importProfileBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onToggleReadAloud = {
+                            if (uiState.ttsIsSpeaking) {
+                                ttsEngine?.stop()
+                                browserViewModel.setTtsSpeaking(false)
+                            } else {
+                                browserViewModel.requestReadAloud()
+                            }
+                        }
+                    )
+                ) {
+                    ZenBrowserScreen(
+                        uiState = uiState,
+                        viewModel = browserViewModel,
+                        onTriggerBiometricUnlock = { promptBiometricUnlock() },
+                        biometricErrorMessage = biometricErrorMessage
+                    )
+                }
             }
         }
     }
@@ -368,6 +593,13 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         runCatching { unregisterReceiver(pipActionReceiver) }
         mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            ttsEngine?.stop()
+            ttsEngine?.shutdown()
+            ttsEngine = null
+        }
+        com.example.gecko.ZenPromptController.androidPermissionRequester = null
+        com.example.gecko.ZenPromptController.externalUriLauncher = null
         if (isFinishing) ZenMediaService.stop(applicationContext)
         super.onDestroy()
         releaseWakeLock()
