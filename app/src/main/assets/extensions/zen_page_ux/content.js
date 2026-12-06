@@ -243,10 +243,19 @@
     } catch (e) {}
   }
 
+  function hashStringFull(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return str.length + ":" + (h >>> 0).toString(16);
+  }
+
   function applyExtensionPayload(cssText, jsText, shimText) {
     try {
       if (shimText) {
-        var shimHash = "shim:" + shimText.length;
+        var shimHash = "shim:" + hashStringFull(shimText);
         if (!injectedJsHashSet.has(shimHash)) {
           injectedJsHashSet.add(shimHash);
           (0, eval)(shimText);
@@ -265,7 +274,7 @@
         styleEl.remove();
       }
       if (jsText && jsText.trim().length > 0) {
-        var jsHash = jsText.length + ":" + jsText.slice(0, 64);
+        var jsHash = "js:" + hashStringFull(jsText);
         if (!injectedJsHashSet.has(jsHash)) {
           injectedJsHashSet.add(jsHash);
           var fn = new Function(jsText);
@@ -1026,7 +1035,7 @@
   }, true);
   document.addEventListener("ended", reportMediaState, true);
 
-  // Mozilla Add-ons Store (addons.mozilla.org) + Userscript store direct install hook
+  // Mozilla Add-ons Store (Desktop + Android), Chrome Web Store, & Userscript store direct install hook
   function setupExtensionStoreBridge() {
     try {
       var host = (window.location.hostname || "").toLowerCase();
@@ -1038,7 +1047,7 @@
             notices.forEach(function (n) {
               var txt = (n.textContent || "").toLowerCase();
               if (txt.indexOf("firefox") !== -1 || txt.indexOf("android") !== -1 || txt.indexOf("download") !== -1 || txt.indexOf("compatible") !== -1) {
-                n.style.display = "none";
+                n.innerHTML = '<span style="color:#10B981;font-weight:600;">✓ Zen Browser: Mobile & Desktop Extension Ready</span>';
               }
             });
             var btns = document.querySelectorAll(
@@ -1049,8 +1058,8 @@
               btn.removeAttribute("aria-disabled");
               btn.classList.remove("Button--disabled", "disabled", "AMInstallButton-loading");
               var label = (btn.textContent || "").toLowerCase();
-              if (label.indexOf("only with firefox") !== -1 || label.indexOf("download firefox") !== -1 || label.indexOf("get firefox") !== -1) {
-                btn.textContent = "Add to Firefox";
+              if (label.indexOf("only with firefox") !== -1 || label.indexOf("download firefox") !== -1 || label.indexOf("get firefox") !== -1 || label.indexOf("not available") !== -1) {
+                btn.textContent = "Add to Zen";
               }
             });
           } catch (e) {}
@@ -1069,6 +1078,7 @@
                 txt === "install" ||
                 txt.indexOf("add to firefox") !== -1 ||
                 txt.indexOf("add to android") !== -1 ||
+                txt.indexOf("add to zen") !== -1 ||
                 txt.indexOf("install anyway") !== -1
               ) {
                 target = maybeBtn;
@@ -1114,7 +1124,76 @@
           }
         } catch (obsErr) {}
         setInterval(unlockAmoButtons, 1500);
-      } else if (host.indexOf("greasyfork.org") !== -1 || host.indexOf("openuserjs.org") !== -1) {
+      } else if (host === "chromewebstore.google.com" || host === "chrome.google.com") {
+        var lastCwsInstallAt = 0;
+        function patchCwsButtons() {
+          try {
+            var candidates = document.querySelectorAll("button, a[role='button'], [data-test-id*='install']");
+            candidates.forEach(function (el) {
+              var txt = (el.textContent || "").trim().toLowerCase();
+              if (
+                txt === "add to chrome" ||
+                txt === "available on chrome" ||
+                txt === "switch to chrome" ||
+                txt.indexOf("add to chrome") !== -1 ||
+                txt.indexOf("get chrome") !== -1
+              ) {
+                el.removeAttribute("disabled");
+                el.removeAttribute("aria-disabled");
+                if (el.childElementCount === 0 || txt.indexOf("chrome") !== -1) {
+                  el.dataset.__zenCwsBtn = "1";
+                }
+              }
+            });
+          } catch (e) {}
+        }
+        document.addEventListener("click", function (e) {
+          try {
+            var btn = e.target && e.target.closest ? e.target.closest("button, a[role='button'], a") : null;
+            if (!btn) return;
+            var txt = (btn.textContent || "").trim().toLowerCase();
+            var isCwsInstall = btn.dataset.__zenCwsBtn === "1" ||
+              txt === "add to chrome" ||
+              txt === "add to zen" ||
+              txt.indexOf("add to chrome") !== -1 ||
+              txt.indexOf("available on chrome") !== -1 ||
+              txt.indexOf("switch to chrome") !== -1;
+            if (!isCwsInstall) return;
+            var path = window.location.pathname || "";
+            if (path.indexOf("/detail/") === -1) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+            var now = Date.now();
+            if (now - lastCwsInstallAt < 1200) return;
+            lastCwsInstallAt = now;
+            btn.textContent = "Installing CRX in Zen...";
+            sendToHost({
+              type: "installAmoExtension",
+              url: window.location.href,
+              pageUrl: window.location.href,
+              title: document.title || ""
+            });
+            setTimeout(function () {
+              btn.textContent = "✓ Added to Zen";
+            }, 1400);
+          } catch (err) {}
+        }, true);
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", patchCwsButtons, true);
+        } else {
+          patchCwsButtons();
+        }
+        try {
+          if (typeof MutationObserver !== "undefined" && document.documentElement) {
+            var cwsObserver = new MutationObserver(function () {
+              patchCwsButtons();
+            });
+            cwsObserver.observe(document.documentElement, { childList: true, subtree: true });
+          }
+        } catch (cwsObsErr) {}
+        setInterval(patchCwsButtons, 1500);
+      } else if (host.indexOf("greasyfork.org") !== -1 || host.indexOf("openuserjs.org") !== -1 || host.indexOf("sleazyfork.org") !== -1) {
         document.addEventListener("click", function (e) {
           try {
             var target = e.target && e.target.closest
@@ -1128,8 +1207,12 @@
             sendToHost({
               type: "installAmoExtension",
               url: href,
+              pageUrl: window.location.href,
               title: document.title || ""
             });
+            setTimeout(function () {
+              target.textContent = "✓ Added to Zen";
+            }, 1200);
           } catch (err) {}
         }, true);
       }

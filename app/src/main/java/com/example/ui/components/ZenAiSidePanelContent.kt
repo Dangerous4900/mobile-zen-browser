@@ -22,6 +22,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +60,8 @@ fun ZenAiSidePanelContent(
     onSelectProvider: (String) -> Unit,
     onOpenInNewTab: (String) -> Unit,
     onClose: () -> Unit,
+    isFullscreenExpanded: Boolean = false,
+    onToggleExpandFullscreen: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -165,6 +169,33 @@ fun ZenAiSidePanelContent(
                         contentDescription = "Open in Browser Tab",
                         tint = Color(0xFFD4D4D8),
                         modifier = Modifier.size(14.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleExpandFullscreen,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag(
+                            if (isFullscreenExpanded) {
+                                "ai_panel_fullscreen_collapse_button"
+                            } else {
+                                "ai_panel_expand_button"
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreenExpanded) {
+                            Icons.Default.CloseFullscreen
+                        } else {
+                            Icons.Default.OpenInFull
+                        },
+                        contentDescription = if (isFullscreenExpanded) {
+                            "Exit AI fullscreen"
+                        } else {
+                            "Expand AI side panel fullscreen"
+                        },
+                        tint = Color(0xFFD4D4D8),
+                        modifier = Modifier.size(15.dp)
                     )
                 }
                 IconButton(

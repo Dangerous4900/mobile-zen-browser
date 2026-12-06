@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.data.HomeScreenStyle
 import com.example.data.SearchEngine
 import com.example.data.SidebarPosition
 import com.example.data.StartPageGradientPreset
@@ -163,14 +164,16 @@ fun ZenSetupWizardDialog(
         urlBarPosition: UrlBarPosition,
         startPageGradientId: String,
         backgroundPlayEnabled: Boolean,
-        playInWindowPipEnabled: Boolean
+        playInWindowPipEnabled: Boolean,
+        homeScreenStyle: HomeScreenStyle
     ) -> Unit
 ) {
     val context = LocalContext.current
     var step by remember { mutableIntStateOf(0) }
-    val totalSteps = 6
+    val totalSteps = 7
 
     var selectedEngineId by remember { mutableStateOf(uiState.privacyConfig.normalSearchEngineId) }
+    var selectedHomeScreenStyle by remember { mutableStateOf(uiState.sidebarConfig.homeScreenStyle) }
     var selectedSidebarPos by remember { mutableStateOf(uiState.sidebarConfig.position) }
     var selectedUrlBarPos by remember { mutableStateOf(uiState.sidebarConfig.urlBarPosition) }
     var selectedGradientId by remember {
@@ -265,17 +268,21 @@ fun ZenSetupWizardDialog(
                                 selectedEngineId = selectedEngineId,
                                 onSelect = { selectedEngineId = it }
                             )
-                            2 -> WizardSidePanelStep(
+                            2 -> WizardHomeScreenStyleStep(
+                                selectedStyle = selectedHomeScreenStyle,
+                                onSelectStyle = { selectedHomeScreenStyle = it }
+                            )
+                            3 -> WizardSidePanelStep(
                                 sidebarPosition = selectedSidebarPos,
                                 urlBarPosition = selectedUrlBarPos,
                                 onSelectPosition = { selectedSidebarPos = it },
                                 onSelectUrlBar = { selectedUrlBarPos = it }
                             )
-                            3 -> WizardGradientStep(
+                            4 -> WizardGradientStep(
                                 selectedGradientId = selectedGradientId,
                                 onSelectGradient = { selectedGradientId = it }
                             )
-                            4 -> WizardDefaultBrowserStep(
+                            5 -> WizardDefaultBrowserStep(
                                 isDefault = defaultBrowserActive,
                                 onSetDefault = {
                                     launchDefaultBrowserPrompt(context) { intent ->
@@ -338,7 +345,8 @@ fun ZenSetupWizardDialog(
                                     selectedUrlBarPos,
                                     selectedGradientId,
                                     bgPlayEnabled,
-                                    pipEnabled
+                                    pipEnabled,
+                                    selectedHomeScreenStyle
                                 )
                             }
                         },
@@ -474,8 +482,13 @@ private fun WizardSearchEngineStep(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        SearchEngineIcon(
+                            engineId = engine.id,
+                            engineLabel = engine.label,
+                            size = 24.dp
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = engine.label,
@@ -827,3 +840,94 @@ private fun WizardPermissionsStep(
         }
     }
 }
+
+@Composable
+fun WizardHomeScreenStyleStep(
+    selectedStyle: HomeScreenStyle,
+    onSelectStyle: (HomeScreenStyle) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Choose Your Homescreen",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFF4F4F6)
+            )
+            Text(
+                text = "Pick whether you prefer a functional start page or a pure Zen blank canvas. You can change this anytime.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFFA1A1AA)
+            )
+        }
+
+        HomeScreenStyle.entries.forEach { style ->
+            val isSelected = style == selectedStyle
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) Color(0xFF1E293B) else Color(0xFF141417),
+                border = BorderStroke(
+                    1.dp,
+                    if (isSelected) Color(0xFF60A5FA) else Color(0xFF27272E)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectStyle(style) }
+                    .testTag("wizard_home_style_${style.name.lowercase()}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) Color(0xFF2563EB) else Color(0xFF27272E)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (style == HomeScreenStyle.NORMAL) Icons.Default.Language else Icons.Default.ColorLens,
+                            contentDescription = null,
+                            tint = if (isSelected) Color.White else Color(0xFFA1A1AA),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (style == HomeScreenStyle.NORMAL) "Normal Homescreen" else "Zen Homescreen",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFF4F4F6)
+                        )
+                        Text(
+                            text = if (style == HomeScreenStyle.NORMAL)
+                                "Search box, speed dial shortcuts, local weather & news"
+                            else
+                                "Pure minimal blank canvas with optional customizable text",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFA1A1AA)
+                        )
+                    }
+
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Selected",
+                            tint = Color(0xFF60A5FA),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

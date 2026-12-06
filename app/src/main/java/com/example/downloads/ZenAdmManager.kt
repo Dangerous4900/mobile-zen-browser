@@ -20,11 +20,12 @@ object ZenAdmManager {
     val tasks: StateFlow<List<AdmDownloadTask>> = _tasks.asStateFlow()
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    @Volatile
+    private var lastContext: android.content.Context? = null
 
     fun startDownload(sub: AdmDownloadSubmission, context: android.content.Context? = null): AdmDownloadTask {
-        if (context != null) {
-            enqueueSystemDownload(context, sub)
-        }
+        val app = context?.applicationContext?.also { lastContext = it }
+        val taskId = UUID.randomUUID().toString()
         val totalBytes = if (sub.totalBytes > 0) sub.totalBytes else 28_500_000L // Default estimate if unknown
         val parts = sub.partsCount.coerceIn(1, 16)
 
@@ -42,7 +43,7 @@ object ZenAdmManager {
         }
 
         val task = AdmDownloadTask(
-            id = UUID.randomUUID().toString(),
+            id = taskId,
             fileName = sub.fileName,
             url = sub.url,
             totalBytes = totalBytes,
@@ -58,7 +59,13 @@ object ZenAdmManager {
         )
 
         _tasks.update { listOf(task) + it }
-        launchWorker(task.id)
+
+        val isHttp = sub.url.startsWith("http://") || sub.url.startsWith("https://")
+        if (app != null && (isHttp || sub.url.startsWith("data:"))) {
+            enqueueSystemDownload(app, sub, taskId)
+        } else {
+            launchWorker(task.id)
+        }
         return task
     }
 
@@ -101,9 +108,13 @@ object ZenAdmManager {
         }
     }
 
-    fun enqueueSystemDownload(context: android.content.Context, sub: AdmDownloadSubmission) {
-        val customUri = ZenDownloader.getCustomDownloadLocationUri(context)
-        val customLabel = ZenDownloader.getCustomDownloadLocationLabel(context)
+    fun enqueueSystemDownload(
+        context: android.content.Context,
+        sub: AdmDownloadSubmission,
+        taskId: String = UUID.randomUUID().toString()
+    ) {
+        val app = context.applicationContext.also { lastContext = it }
+        val customLabel = ZenDownloader.getCustomDownloadLocationLabel(app)
         try {
             val url = sub.url
             if (url.startsWith("data:")) {
@@ -116,73 +127,162 @@ object ZenAdmManager {
                     AdmCategory.SOFTWARE -> "application/vnd.android.package-archive"
                     else -> "*/*"
                 }
-                ZenDownloader.writeToDestination(context, sub.fileName, catMime) { os ->
+                val savedUri = ZenDownloader.writeToDestination(app, sub.fileName, catMime) { os ->
                     os.write(bytes)
                 }
-                android.widget.Toast.makeText(context, "Saved ${sub.fileName} to $customLabel", android.widget.Toast.LENGTH_LONG).show()
+                val resolvedMime = ZenDownloader.resolveDownloadMimeType(sub.fileName, catMime)
+                val savedUriStr = savedUri?.toString().orEmpty()
+                runCatching {
+                    val dao = com.example.data.ZenDatabase.getInstance(app).zenDao()
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        dao.insertDownloadItem(
+                            com.example.data.DownloadItemEntity(
+                                id = taskId,
+                                fileName = sub.fileName,
+                                url = url,
+                                mimeType = resolvedMime,
+                                totalBytes = bytes.size.toLong(),
+                                status = "completed",
+                                downloadedBytes = bytes.size.toLong(),
+                                completedSegments = 100,
+                                totalSegments = 100,
+                                isResumable = false,
+                                localUri = savedUriStr
+                            )
+                        )
+                    }
+                }
+                _tasks.update { list ->
+                    list.map {
+                        if (it.id == taskId) {
+                            it.copy(
+                                totalBytes = bytes.size.toLong(),
+                                downloadedBytes = bytes.size.toLong(),
+                                speedBytesPerSec = 0L,
+                                status = AdmDownloadStatus.COMPLETED,
+                                completedAt = System.currentTimeMillis(),
+                                segments = it.segments.map { seg ->
+                                    seg.copy(downloadedBytes = seg.endByte - seg.startByte, isDone = true)
+                                }
+                            )
+                        } else it
+                    }
+                }
+                ZenDownloader.notifyFinished(app, taskId, sub.fileName, ok = true)
+                android.widget.Toast.makeText(app, "Saved ${sub.fileName} to $customLabel", android.widget.Toast.LENGTH_LONG).show()
                 return
             }
 
             if (url.startsWith("http://") || url.startsWith("https://")) {
-                // If user picked a custom SAF tree folder (content://), DownloadManager cannot target content:// URIs,
-                // so stream cleanly via ZenDownloader into the selected SAF directory.
-                if (!customUri.isNullOrBlank() && customUri.startsWith("content://")) {
-                    ZenDownloader.saveFromUrl(
-                        context = context,
-                        url = url,
-                        onStart = { _, _, _ -> },
-                        onProgress = { _, _ -> },
-                        onDone = { _, _ -> }
-                    )
-                    android.widget.Toast.makeText(
-                        context,
-                        "Downloading ${sub.fileName} to $customLabel",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                    return
-                }
-
-                val dm = context.getSystemService(android.content.Context.DOWNLOAD_SERVICE) as? android.app.DownloadManager
-                if (dm != null) {
-                    val req = android.app.DownloadManager.Request(android.net.Uri.parse(url))
-                        .setTitle(sub.fileName)
-                        .setDescription("Downloading to $customLabel")
-                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        .setAllowedOverRoaming(true)
-                        .setAllowedOverMetered(true)
-
-                    val preset = ZenDownloader.parsePresetFolder(customUri)
-                    var configuredDest = false
-                    if (preset != null) {
-                        val (dirType, subDir) = preset
-                        val relName = if (subDir.isNullOrBlank()) sub.fileName else "$subDir/${sub.fileName}"
-                        configuredDest = runCatching {
-                            req.setDestinationInExternalPublicDir(dirType, relName)
-                        }.isSuccess
+                val extraHeaders = buildMap {
+                    val cookies = runCatching {
+                        android.webkit.CookieManager.getInstance().getCookie(url)
+                    }.getOrNull()
+                    if (!cookies.isNullOrBlank()) {
+                        put("Cookie", cookies)
                     }
-                    if (!configuredDest) {
-                        try {
-                            req.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, sub.fileName)
-                        } catch (_: Exception) {
-                            val fallbackDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
-                            if (fallbackDir != null) {
-                                req.setDestinationUri(android.net.Uri.fromFile(java.io.File(fallbackDir, sub.fileName)))
+                    put("User-Agent", "Mozilla/5.0 (Android; Mobile) ZenBrowser/1.0")
+                }
+                var knownName = sub.fileName
+                var knownTotal = sub.totalBytes.coerceAtLeast(0L)
+                ZenDownloader.notifyProgress(app, taskId, knownName, 0L, knownTotal, 0L)
+                ZenDownloader.saveFromUrl(
+                    context = app,
+                    url = url,
+                    downloadId = taskId,
+                    preferredFileName = sub.fileName,
+                    extraHeaders = extraHeaders,
+                    onStart = { name, _, total ->
+                        knownName = name.ifBlank { knownName }
+                        if (total > 0L) knownTotal = total
+                        _tasks.update { list ->
+                            list.map { item ->
+                                if (item.id == taskId) {
+                                    item.copy(
+                                        fileName = knownName,
+                                        totalBytes = if (knownTotal > 0L) knownTotal else item.totalBytes
+                                    )
+                                } else item
                             }
                         }
+                        if (!ZenDownloader.isPaused(taskId) && !ZenDownloader.wasCancelled(taskId)) {
+                            ZenDownloader.notifyProgress(app, taskId, knownName, 0L, knownTotal, 0L)
+                        }
+                    },
+                    onProgress = { done, speed ->
+                        if (!ZenDownloader.isPaused(taskId) && !ZenDownloader.wasCancelled(taskId)) {
+                            updateTaskProgress(taskId, done, knownTotal, speed, AdmDownloadStatus.DOWNLOADING)
+                            ZenDownloader.notifyProgress(app, taskId, knownName, done, knownTotal, speed)
+                        }
+                    },
+                    onDone = { ok, finalBytes ->
+                        val cancelled = !ok && ZenDownloader.wasCancelled(taskId)
+                        if (cancelled) {
+                            _tasks.update { list -> list.filter { it.id != taskId } }
+                        } else if (ok) {
+                            updateTaskProgress(taskId, finalBytes, if (knownTotal > 0L) knownTotal else finalBytes, 0L, AdmDownloadStatus.COMPLETED)
+                        } else {
+                            updateTaskProgress(taskId, 0L, knownTotal, 0L, AdmDownloadStatus.PAUSED)
+                        }
+                        ZenDownloader.notifyFinished(app, taskId, knownName, ok)
+                    },
+                    onStateChange = { state, done, total, speed ->
+                        val resolvedTotal = if (total > 0L) total else knownTotal
+                        when (state) {
+                            "paused" -> updateTaskProgress(taskId, done, resolvedTotal, 0L, AdmDownloadStatus.PAUSED)
+                            "downloading" -> updateTaskProgress(taskId, done, resolvedTotal, speed, AdmDownloadStatus.DOWNLOADING)
+                            "cancelled" -> _tasks.update { list -> list.filter { it.id != taskId } }
+                        }
                     }
-
-                    val cookies = android.webkit.CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrEmpty()) {
-                        req.addRequestHeader("Cookie", cookies)
-                    }
-                    req.addRequestHeader("User-Agent", "Mozilla/5.0 (Android; Mobile) ZenBrowser/1.0")
-                    dm.enqueue(req)
-                    android.widget.Toast.makeText(context, "Downloading ${sub.fileName} to $customLabel", android.widget.Toast.LENGTH_SHORT).show()
-                    return
-                }
+                )
+                android.widget.Toast.makeText(app, "Downloading ${sub.fileName} to $customLabel", android.widget.Toast.LENGTH_SHORT).show()
+                return
             }
         } catch (_: Exception) {
-            android.widget.Toast.makeText(context, "Download started: ${sub.fileName}", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(app, "Download started: ${sub.fileName}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun updateTaskProgress(
+        taskId: String,
+        downloadedBytes: Long,
+        totalBytes: Long,
+        speedBytesPerSec: Long,
+        status: AdmDownloadStatus
+    ) {
+        _tasks.update { list ->
+            list.map { item ->
+                if (item.id != taskId) {
+                    item
+                } else {
+                    val effectiveTotal = if (totalBytes > 0L) totalBytes else item.totalBytes
+                    val parts = item.partsCount.coerceAtLeast(1)
+                    val partSpan = if (effectiveTotal > 0L) effectiveTotal / parts else 0L
+                    val perPartDone = if (status == AdmDownloadStatus.COMPLETED) Long.MAX_VALUE else downloadedBytes / parts
+                    val updatedSegments = item.segments.mapIndexed { idx, seg ->
+                        val segTotal = if (partSpan > 0L) {
+                            if (idx == parts - 1) (effectiveTotal - partSpan * idx).coerceAtLeast(1L) else partSpan
+                        } else {
+                            (seg.endByte - seg.startByte).coerceAtLeast(1L)
+                        }
+                        val segDone = if (status == AdmDownloadStatus.COMPLETED) segTotal else perPartDone.coerceIn(0L, segTotal)
+                        seg.copy(
+                            startByte = idx * partSpan,
+                            endByte = idx * partSpan + segTotal,
+                            downloadedBytes = segDone,
+                            isDone = status == AdmDownloadStatus.COMPLETED || segDone >= segTotal
+                        )
+                    }
+                    item.copy(
+                        totalBytes = effectiveTotal,
+                        downloadedBytes = if (status == AdmDownloadStatus.COMPLETED && effectiveTotal > 0L) effectiveTotal else downloadedBytes,
+                        speedBytesPerSec = speedBytesPerSec,
+                        status = status,
+                        completedAt = if (status == AdmDownloadStatus.COMPLETED) System.currentTimeMillis() else item.completedAt,
+                        segments = updatedSegments
+                    )
+                }
+            }
         }
     }
 
@@ -250,6 +350,7 @@ object ZenAdmManager {
     fun pauseDownload(taskId: String) {
         activeJobs[taskId]?.cancel()
         activeJobs.remove(taskId)
+        lastContext?.let { ZenDownloader.pause(it, taskId) }
         _tasks.update { list ->
             list.map {
                 if (it.id == taskId && it.status == AdmDownloadStatus.DOWNLOADING) {
@@ -260,6 +361,17 @@ object ZenAdmManager {
     }
 
     fun resumeDownload(taskId: String) {
+        val ctx = lastContext
+        if (ctx != null && ZenDownloader.resume(ctx, taskId)) {
+            _tasks.update { list ->
+                list.map {
+                    if (it.id == taskId && it.status == AdmDownloadStatus.PAUSED) {
+                        it.copy(status = AdmDownloadStatus.DOWNLOADING)
+                    } else it
+                }
+            }
+            return
+        }
         _tasks.update { list ->
             list.map {
                 if (it.id == taskId && it.status == AdmDownloadStatus.PAUSED) {
@@ -273,6 +385,7 @@ object ZenAdmManager {
     fun cancelDownload(taskId: String) {
         activeJobs[taskId]?.cancel()
         activeJobs.remove(taskId)
+        lastContext?.let { ZenDownloader.cancel(it, taskId) }
         _tasks.update { list -> list.filter { it.id != taskId } }
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
@@ -120,6 +122,8 @@ fun ZenSidebarBoxContent(
     onDeleteOfflinePage: (String) -> Unit,
     onClearAllOfflinePages: () -> Unit,
     onSaveCurrentPageOffline: () -> Unit,
+    isFullscreenExpanded: Boolean = false,
+    onToggleExpandFullscreen: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeBoxTab = uiState.activeSidebarBoxTab
@@ -313,6 +317,20 @@ fun ZenSidebarBoxContent(
                     Icon(
                         imageVector = Icons.Default.Settings,
                         contentDescription = "Settings",
+                        tint = Color(0xFFD4D4D8),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleExpandFullscreen,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag(if (isFullscreenExpanded) "box_fullscreen_collapse_button" else "box_mode_expand_button")
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreenExpanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+                        contentDescription = if (isFullscreenExpanded) "Exit fullscreen" else "Expand section fullscreen",
                         tint = Color(0xFFD4D4D8),
                         modifier = Modifier.size(17.dp)
                     )
@@ -741,7 +759,6 @@ private fun BoxHistoryList(
                 }
                 items(sectionItems, key = { it.id }) { entry ->
                     val host = ZenPrivacyEngine.extractHostDisplay(entry.url)
-                    val letter = (entry.title.firstOrNull() ?: host.firstOrNull() ?: '•').uppercase()
                     Surface(
                         onClick = {
                             if (openInNewTab) onOpenInNewTab(entry.url) else onNavigateUrl(entry.url)
@@ -766,11 +783,13 @@ private fun BoxHistoryList(
                                     .background(Color.White.copy(alpha = 0.10f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = letter,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold
+                                ZenTabFaviconIcon(
+                                    url = entry.url,
+                                    contentDescription = null,
+                                    isPrivate = false,
+                                    size = 18.dp,
+                                    tint = Color(0xFFD4D4D8),
+                                    shape = RoundedCornerShape(4.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
@@ -867,22 +886,34 @@ private fun BoxDownloadsList(
             val isDownloading = item.status.equals("downloading", ignoreCase = true)
             val isPaused = item.status.equals("paused", ignoreCase = true)
             val isActiveDownload = isDownloading || isPaused
+            val resolvedMime = remember(item.fileName, item.mimeType) {
+                ZenDownloader.resolveDownloadMimeType(item.fileName, item.mimeType)
+            }
             val fileIcon = when {
-                item.mimeType.startsWith("image/") -> Icons.Default.Image
-                item.mimeType.startsWith("video/") -> Icons.Default.Movie
-                item.mimeType.startsWith("audio/") -> Icons.Default.AudioFile
                 isDownloading -> Icons.Default.Download
                 isPaused -> Icons.Default.Pause
+                resolvedMime.startsWith("image/") -> Icons.Default.Image
+                resolvedMime.startsWith("video/") -> Icons.Default.Movie
+                resolvedMime.startsWith("audio/") -> Icons.Default.AudioFile
                 else -> Icons.Default.InsertDriveFile
             }
             val host = item.sourceDomain.ifBlank { ZenPrivacyEngine.extractHostDisplay(item.url) }
             Surface(
                 onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (!isActiveDownload) {
+                        ZenDownloader.openDownloadedFileWithOptions(
+                            context = context,
+                            fileName = item.fileName,
+                            rawMimeType = item.mimeType,
+                            localUri = item.localUri
                         )
+                    } else {
+                        runCatching {
+                            context.startActivity(
+                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
                     }
                 },
                 shape = RoundedCornerShape(10.dp),
@@ -1246,7 +1277,6 @@ private fun BoxBookmarkRow(
     onToggleBookmark: (TabEntity) -> Unit
 ) {
     val host = ZenPrivacyEngine.extractHostDisplay(tab.url)
-    val letter = (tab.title.firstOrNull() ?: host.firstOrNull() ?: 'B').uppercase()
     Surface(
         onClick = { onOpenBookmark(tab) },
         shape = RoundedCornerShape(10.dp),
@@ -1270,11 +1300,13 @@ private fun BoxBookmarkRow(
                     .background(Color.White.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = letter,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold
+                ZenTabFaviconIcon(
+                    url = tab.url,
+                    contentDescription = null,
+                    isPrivate = tab.isPrivate,
+                    size = 18.dp,
+                    tint = Color(0xFFD4D4D8),
+                    shape = RoundedCornerShape(4.dp)
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
@@ -1642,7 +1674,6 @@ private fun SpaceCardTabRow(
     onClose: () -> Unit
 ) {
     val host = ZenPrivacyEngine.extractHostDisplay(tab.url)
-    val letter = (tab.title.firstOrNull() ?: host.firstOrNull() ?: 'Z').uppercase()
 
     Surface(
         onClick = onSelect,
@@ -1666,21 +1697,14 @@ private fun SpaceCardTabRow(
                     .background(if (isSelected) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f)),
                 contentAlignment = Alignment.Center
             ) {
-                when {
-                    tab.isPrivate -> ShadeGlassIcon(tint = Color.White, size = 12.dp)
-                    tab.url == "zen://home" -> Icon(
-                        imageVector = Icons.Default.Language,
-                        contentDescription = null,
-                        tint = Color(0xFFD4D4D8),
-                        modifier = Modifier.size(12.dp)
-                    )
-                    else -> Text(
-                        text = letter,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                ZenTabFaviconIcon(
+                    url = tab.url,
+                    contentDescription = null,
+                    isPrivate = tab.isPrivate,
+                    size = 16.dp,
+                    tint = Color(0xFFD4D4D8),
+                    shape = RoundedCornerShape(4.dp)
+                )
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(

@@ -94,6 +94,7 @@ fun ZenGeckoViewPort(
     onPasswordFieldDetected: (domain: String, url: String) -> Unit = { _, _ -> },
     onSecurityChanged: (com.example.gecko.TabSecuritySnapshot) -> Unit = {},
     onArticleTextForTts: (title: String, text: String) -> Unit = { _, _ -> },
+    onGoHome: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -145,12 +146,17 @@ fun ZenGeckoViewPort(
         }
     }
 
+    var activeLoadError by remember(tab.id) {
+        mutableStateOf<com.example.gecko.ZenErrorPages.TabLoadErrorState?>(null)
+    }
+
     // Bind URL changes - only load when target is a new, valid URL (never reload if already loaded or about:blank)
     LaunchedEffect(tab.url, tab.id) {
         val target = tab.url.trim()
         if (target.isNotBlank() && !target.startsWith("zen://") && target != "about:blank") {
             val currentLoaded = ZenGeckoManager.getCurrentSessionUrl(tab.id)
             if (currentLoaded == null || currentLoaded != target) {
+                activeLoadError = null
                 ZenGeckoManager.setCurrentSessionUrl(tab.id, target)
                 geckoSession.loadUri(target)
             }
@@ -237,6 +243,14 @@ fun ZenGeckoViewPort(
 
                 override fun onArticleTextForTts(title: String, text: String) {
                     currentOnArticleTextForTts(title, text)
+                }
+
+                override fun onLoadError(errorState: com.example.gecko.ZenErrorPages.TabLoadErrorState) {
+                    activeLoadError = errorState
+                }
+
+                override fun onPageStarted(url: String) {
+                    activeLoadError = null
                 }
             }
         )
@@ -465,7 +479,9 @@ fun ZenGeckoViewPort(
         val currentInstallTarget = remember(tab.url) {
             com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(tab.url)
         }
-        val showAddToZenExtensionPill = !uiState.isInPictureInPictureMode &&
+        val loadErr = activeLoadError
+        val showAddToZenExtensionPill = loadErr == null &&
+            !uiState.isInPictureInPictureMode &&
             currentInstallTarget !is com.example.extensions.ExtensionInstallTarget.Unsupported
         AnimatedVisibility(
             visible = showAddToZenExtensionPill,
@@ -477,7 +493,13 @@ fun ZenGeckoViewPort(
         ) {
             val pillLabel = when (currentInstallTarget) {
                 is com.example.extensions.ExtensionInstallTarget.UserscriptUrl -> "Install Userscript in Zen"
-                else -> "Add Extension to Zen"
+                is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon -> "Add Chrome Extension to Zen"
+                is com.example.extensions.ExtensionInstallTarget.DirectCrxUrl -> "Install .CRX in Zen"
+                is com.example.extensions.ExtensionInstallTarget.DirectZipUrl -> "Install .ZIP Extension"
+                is com.example.extensions.ExtensionInstallTarget.AmoAddon ->
+                    if (currentInstallTarget.isDesktopListing) "Add Desktop Add-on to Zen" else "Add Extension to Zen"
+                is com.example.extensions.ExtensionInstallTarget.DirectXpiUrl -> "Install .XPI in Zen"
+                is com.example.extensions.ExtensionInstallTarget.Unsupported -> "Add Extension to Zen"
             }
             Surface(
                 onClick = { onInstallExtensionFromAmo(tab.url, tab.title) },
@@ -507,6 +529,46 @@ fun ZenGeckoViewPort(
                     )
                 }
             }
+        }
+
+        if (loadErr != null) {
+            val displayTitle = if (loadErr.isCertificateError) {
+                loadErr.title.uppercase()
+            } else {
+                "NO INTERNET CONNECTION"
+            }
+            val displayBadge = if (loadErr.isCertificateError) {
+                loadErr.errorCodeLabel
+            } else {
+                "ERR_404 // ${loadErr.errorCodeLabel}"
+            }
+            ZenPixelErrorPage(
+                failedUrl = loadErr.failedUri.ifBlank { tab.url },
+                errorCodeLabel = displayBadge,
+                errorTitle = displayTitle,
+                errorSummary = loadErr.summary.ifBlank {
+                    "THE SIGNAL FLATLINED IN STATIC. CHECK YOUR CONNECTION OR PLAY MINESWEEPER WHILE YOU WAIT."
+                },
+                canGoBack = controller.canGoBackGecko,
+                onRetry = {
+                    val target = loadErr.failedUri.ifBlank { tab.url }
+                    activeLoadError = null
+                    if (target.isNotBlank() && !target.startsWith("zen://")) {
+                        geckoSession.loadUri(target)
+                    } else {
+                        geckoSession.reload()
+                    }
+                },
+                onGoBack = {
+                    activeLoadError = null
+                    controller.goBack()
+                },
+                onGoHome = {
+                    activeLoadError = null
+                    onGoHome()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

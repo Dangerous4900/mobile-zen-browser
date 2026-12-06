@@ -328,10 +328,16 @@ private fun DetectedMediaStreamCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val (streamDlMod, reportStreamDlOrigin) = rememberDownloadOriginTracker()
                 // One-tap Download button
                 IconButton(
-                    onClick = onDownload,
-                    modifier = Modifier.size(34.dp)
+                    onClick = {
+                        reportStreamDlOrigin()
+                        onDownload()
+                    },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .then(streamDlMod)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Download,

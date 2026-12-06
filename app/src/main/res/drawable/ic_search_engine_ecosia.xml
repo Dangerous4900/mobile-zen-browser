@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF369E52"
+        android:pathData="M12,0C18.627,0 24,5.373 24,12C24,18.627 18.627,24 12,24C5.373,24 0,18.627 0,12C0,5.373 5.373,0 12,0Z" />
+    <!-- Ecosia botanical leaf silhouette -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.4,6.4C12.1,6.4 8.1,9.0 7.5,13.5C7.3,15.0 7.7,16.3 8.4,17.2C7.6,17.9 6.8,18.5 6.1,19.1L7.3,20.2C8.0,19.6 8.8,18.9 9.5,18.1C10.6,18.7 12.0,18.9 13.5,18.5C17.2,17.5 18.3,12.6 17.4,6.4Z" />
+    <!-- Leaf center vein cutout -->
+    <path
+        android:fillColor="#FF369E52"
+        android:pathData="M9.6,16.5C10.7,14.1 12.8,11.4 15.8,8.7C13.6,11.5 12.1,14.0 10.6,17.1Z" />
+</vector>

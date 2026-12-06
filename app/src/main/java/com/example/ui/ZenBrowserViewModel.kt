@@ -95,6 +95,20 @@ data class PendingLoginAttempt(
     val submittedAtMs: Long = System.currentTimeMillis()
 )
 
+data class DownloadPillState(
+    val triggerKey: Long = System.currentTimeMillis(),
+    val downloadId: String = "",
+    val fileName: String,
+    val mimeType: String = "",
+    val localUri: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val status: String = "downloading",
+    val originScreenX: Float? = null,
+    val originScreenY: Float? = null
+)
+
 data class ZenBrowserUiState(
     val workspaces: List<WorkspaceEntity> = emptyList(),
     val activeWorkspaceId: String = "ws_default",
@@ -159,7 +173,10 @@ data class ZenBrowserUiState(
     val shareSheetTitle: String? = null,
     val isSiteInfoSheetVisible: Boolean = false,
     val ttsIsSpeaking: Boolean = false,
-    val ttsPendingArticle: Pair<String, String>? = null
+    val ttsPendingArticle: Pair<String, String>? = null,
+    val activeDownloadPill: DownloadPillState? = null,
+    val isBoxFullscreen: Boolean = false,
+    val isAiFullscreen: Boolean = false
 ) {
     val activeSecuritySnapshot: com.example.gecko.TabSecuritySnapshot?
         get() = focusedTab?.id?.let { tabSecuritySnapshots[it] }
@@ -206,10 +223,14 @@ data class ZenBrowserUiState(
             .sortedBy { it.sortOrder }
 
     val activePrimaryTab: TabEntity?
-        get() = allTabs.find { it.id == activeTabId }
-            ?: currentWorkspaceOpenTabs.firstOrNull()
-            ?: currentWorkspacePinnedTabs.firstOrNull()
-            ?: essentialTabs.firstOrNull()
+        get() {
+            if (activeTabId.isBlank()) return null
+            val exact = allTabs.find { it.id == activeTabId }
+            if (exact != null) return exact
+            return currentWorkspaceOpenTabs.firstOrNull { !it.isUnloaded }
+                ?: currentWorkspacePinnedTabs.firstOrNull { !it.isUnloaded }
+                ?: essentialTabs.firstOrNull { !it.isUnloaded }
+        }
 
     val activeSecondaryTab: TabEntity?
         get() = secondarySplitTabId?.let { id -> allTabs.find { it.id == id } }
@@ -226,15 +247,15 @@ data class ZenBrowserUiState(
             (activeWorkspace?.isPrivate == true) ||
             isPrivateGlanceMode
 
-    val activeSearchEngineLabel: String
-        get() {
-            val engineId = if (isCurrentContextPrivate) {
-                privacyConfig.privateSearchEngineId
-            } else {
-                privacyConfig.normalSearchEngineId
-            }
-            return ZenPrivacyEngine.resolveSearchEngineLabel(engineId, customSearchEngines)
+    val activeSearchEngineId: String
+        get() = oneTimeSearchEngineId ?: if (isCurrentContextPrivate || isOneTimePrivateSearch) {
+            privacyConfig.privateSearchEngineId
+        } else {
+            privacyConfig.normalSearchEngineId
         }
+
+    val activeSearchEngineLabel: String
+        get() = ZenPrivacyEngine.resolveSearchEngineLabel(activeSearchEngineId, customSearchEngines)
 
     val activeStartPageGradient: StartPageGradientPreset
         get() = StartPageGradientPreset.fromId(sidebarConfig.startPageGradientId)
@@ -410,7 +431,11 @@ private data class TransientSessionState(
     val shareSheetTitle: String? = null,
     val isSiteInfoSheetVisible: Boolean = false,
     val ttsIsSpeaking: Boolean = false,
-    val ttsPendingArticle: Pair<String, String>? = null
+    val ttsPendingArticle: Pair<String, String>? = null,
+    val activeDownloadPill: DownloadPillState? = null,
+    val isBoxFullscreen: Boolean = false,
+    val isAiFullscreen: Boolean = false,
+    val pendingCreatedTabs: Map<String, TabEntity> = emptyMap()
 )
 
 class ZenBrowserViewModel(
@@ -425,6 +450,15 @@ class ZenBrowserViewModel(
     private var cachedSitePermissions: List<com.example.data.SitePermissionEntity> = emptyList()
     @Volatile
     private var cachedSitePreferences: List<com.example.data.SitePreferenceEntity> = emptyList()
+    @Volatile
+    private var pendingDownloadOrigin: Pair<Float, Float>? = null
+    @Volatile
+    private var pendingDownloadOriginAtMs: Long = 0L
+    @Volatile
+    private var hasSessionTabAction: Boolean = false
+    @Volatile
+    private var latestDbTabIds: Set<String> = emptySet()
+    private val animatedDownloadIds = java.util.Collections.synchronizedSet(hashSetOf<String>())
 
     init {
         com.example.gecko.ZenPromptController.permissionDecisionLookup = { domain, permissionType ->
@@ -458,11 +492,13 @@ class ZenBrowserViewModel(
         repository.sidebarConfigFlow?.let { flow ->
             viewModelScope.launch {
                 flow.collect { config ->
-                    localSidebarConfig.value = config
-                    repository.syncDownloadLocationToPrefs(
-                        config.customDownloadLocationUri,
-                        config.customDownloadLocationLabel
-                    )
+                    if (!hasPendingSidebarConfigWrite && saveSidebarConfigJob?.isActive != true) {
+                        localSidebarConfig.value = config
+                        repository.syncDownloadLocationToPrefs(
+                            config.customDownloadLocationUri,
+                            config.customDownloadLocationLabel
+                        )
+                    }
                 }
             }
         }
@@ -470,6 +506,62 @@ class ZenBrowserViewModel(
             viewModelScope.launch {
                 flow.collect { config ->
                     localPrivacyConfig.value = config
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.example.downloads.ZenAdmManager.tasks.collect { admTasks ->
+                val pill = sessionState.value.activeDownloadPill
+                if (pill != null && pill.downloadId.isNotBlank()) {
+                    val match = admTasks.firstOrNull { it.id == pill.downloadId }
+                    if (match != null) {
+                        val mappedStatus = when (match.status) {
+                            com.example.downloads.AdmDownloadStatus.COMPLETED -> "completed"
+                            com.example.downloads.AdmDownloadStatus.PAUSED -> "paused"
+                            else -> "downloading"
+                        }
+                        val savedLocalUri = com.example.downloads.ZenDownloader.getSavedUri(match.id)
+                            ?: uiState.value.downloadItems.firstOrNull { it.id == match.id }?.localUri.orEmpty()
+                        val resolvedMime = com.example.downloads.ZenDownloader.resolveDownloadMimeType(
+                            match.fileName,
+                            uiState.value.downloadItems.firstOrNull { it.id == match.id }?.mimeType
+                        )
+                        sessionState.update { current ->
+                            val curPill = current.activeDownloadPill ?: return@update current
+                            if (curPill.downloadId != match.id) return@update current
+                            current.copy(
+                                activeDownloadPill = curPill.copy(
+                                    fileName = match.fileName,
+                                    mimeType = resolvedMime,
+                                    localUri = savedLocalUri.ifBlank { curPill.localUri },
+                                    downloadedBytes = match.downloadedBytes,
+                                    totalBytes = match.totalBytes,
+                                    speedBytesPerSec = match.speedBytesPerSec,
+                                    status = mappedStatus
+                                )
+                            )
+                        }
+                        repository.insertDownloadItem(
+                            DownloadItemEntity(
+                                id = match.id,
+                                fileName = match.fileName,
+                                url = match.url,
+                                mimeType = resolvedMime,
+                                timestamp = match.startedAt,
+                                totalBytes = match.totalBytes,
+                                status = mappedStatus,
+                                downloadedBytes = match.downloadedBytes,
+                                speedBytesPerSec = match.speedBytesPerSec,
+                                etaSeconds = if (match.speedBytesPerSec > 0 && match.totalBytes > match.downloadedBytes)
+                                    (match.totalBytes - match.downloadedBytes) / match.speedBytesPerSec else 0L,
+                                totalSegments = match.partsCount,
+                                completedSegments = match.segments.count { it.isDone },
+                                isResumable = mappedStatus != "completed",
+                                sourceDomain = runCatching { java.net.URI(match.url).host ?: "" }.getOrDefault(""),
+                                localUri = savedLocalUri
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -512,23 +604,36 @@ class ZenBrowserViewModel(
                 ?: "ws_default"
         }
 
-        val resolvedPrimaryTabId = if (tabs.any { it.id == session.activeTabId }) {
-            session.activeTabId
+        val dbTabIds = tabs.mapTo(HashSet(tabs.size.coerceAtLeast(1))) { it.id }
+        latestDbTabIds = dbTabIds
+        val effectiveTabs = if (session.pendingCreatedTabs.isEmpty()) {
+            tabs
         } else {
-            tabs.firstOrNull { it.workspaceId == resolvedWorkspaceId && !it.isEssential }?.id
-                ?: tabs.firstOrNull()?.id
+            val extras = session.pendingCreatedTabs.values.filter { it.id !in dbTabIds }
+            if (extras.isEmpty()) tabs else tabs + extras
+        }
+
+        val resolvedPrimaryTabId = when {
+            session.activeTabId.isBlank() -> ""
+            effectiveTabs.any { it.id == session.activeTabId } -> session.activeTabId
+            else -> effectiveTabs
+                .filter { !it.isUnloaded && it.workspaceId == resolvedWorkspaceId && !it.isEssential }
+                .maxByOrNull { it.lastAccessed }?.id
+                ?: effectiveTabs
+                    .filter { !it.isUnloaded && (it.workspaceId == resolvedWorkspaceId || it.isEssential) }
+                    .maxByOrNull { it.lastAccessed }?.id
                 ?: ""
         }
 
         ZenBrowserUiState(
             workspaces = workspaces,
             activeWorkspaceId = resolvedWorkspaceId,
-            allTabs = tabs,
+            allTabs = effectiveTabs,
             activeTabId = resolvedPrimaryTabId,
-            secondarySplitTabId = session.secondarySplitTabId?.takeIf { id -> tabs.any { it.id == id } },
+            secondarySplitTabId = session.secondarySplitTabId?.takeIf { id -> effectiveTabs.any { it.id == id } },
             isSplitViewEnabled = session.isSplitViewEnabled && session.secondarySplitTabId != null,
             isSelectingSplitTabs = session.isSelectingSplitTabs,
-            selectedSplitTabIds = session.selectedSplitTabIds.filter { id -> tabs.any { it.id == id } },
+            selectedSplitTabIds = session.selectedSplitTabIds.filter { id -> effectiveTabs.any { it.id == id } },
             splitRatio = session.splitRatio,
             focusedPane = session.focusedPane,
             isSidebarOpen = session.isSidebarOpen,
@@ -584,7 +689,10 @@ class ZenBrowserViewModel(
             shareSheetTitle = session.shareSheetTitle,
             isSiteInfoSheetVisible = session.isSiteInfoSheetVisible,
             ttsIsSpeaking = session.ttsIsSpeaking,
-            ttsPendingArticle = session.ttsPendingArticle
+            ttsPendingArticle = session.ttsPendingArticle,
+            activeDownloadPill = session.activeDownloadPill,
+            isBoxFullscreen = session.isBoxFullscreen,
+            isAiFullscreen = session.isAiFullscreen
         )
     }.stateIn(
         scope = viewModelScope,
@@ -612,8 +720,15 @@ class ZenBrowserViewModel(
             sessionState.update { it.copy(showTutorialDialog = true) }
         }
 
+        if (hasSessionTabAction) {
+            return
+        }
+
         if (cfg.closePrivateOnAppClose) {
             repository.deletePrivateTabsAndWorkspaces()
+            if (hasSessionTabAction) {
+                return
+            }
         }
 
         val shouldStartAtHomepageAndUnload = when (cfg.startupBehavior) {
@@ -625,52 +740,95 @@ class ZenBrowserViewModel(
         if (shouldStartAtHomepageAndUnload) {
             repository.unloadAllActiveTabs()
             val tabs = repository.tabs.first()
-            val existingHome = tabs.firstOrNull { it.url == "zen://home" && !it.isEssential && !it.isPrivate }
-            if (existingHome != null) {
-                sessionState.update {
-                    it.copy(
-                        activeWorkspaceId = existingHome.workspaceId,
-                        activeTabId = existingHome.id
-                    )
-                }
-            } else {
-                val defaultWsId = repository.workspaces.first().firstOrNull { !it.isPrivate }?.id ?: "ws_default"
-                val homeTab = TabEntity(
-                    id = "tab_${UUID.randomUUID().toString().take(8)}",
-                    workspaceId = defaultWsId,
-                    title = "New Tab",
-                    url = "zen://home",
-                    isPinned = false,
-                    isEssential = false
+            val existingHome = tabs.firstOrNull { it.url == "zen://home" && !it.isEssential && !it.isPrivate && !it.isUnloaded }
+            val defaultWsId = existingHome?.workspaceId
+                ?: repository.workspaces.first().firstOrNull { !it.isPrivate }?.id
+                ?: "ws_default"
+            sessionState.update {
+                if (hasSessionTabAction) it
+                else it.copy(
+                    activeWorkspaceId = defaultWsId,
+                    activeTabId = existingHome?.id ?: ""
                 )
-                repository.insertTab(homeTab)
-                sessionState.update {
-                    it.copy(
-                        activeWorkspaceId = defaultWsId,
-                        activeTabId = homeTab.id
-                    )
-                }
             }
         } else {
             val (savedWsId, savedTabId) = repository.getLastSessionState()
             val allTabs = repository.tabs.first()
-            val targetTab = if (!savedTabId.isNullOrBlank()) allTabs.firstOrNull { it.id == savedTabId && !it.isPrivate } else null
-            if (targetTab != null) {
-                if (targetTab.isUnloaded) {
-                    repository.updateTab(
-                        targetTab.copy(
-                            isUnloaded = false,
-                            lastAccessed = System.currentTimeMillis()
+            val workspaces = repository.workspaces.first()
+            val defaultWsId = workspaces.firstOrNull { !it.isPrivate }?.id
+                ?: workspaces.firstOrNull()?.id
+                ?: "ws_default"
+            when {
+                savedTabId == "" -> {
+                    val targetWs = savedWsId?.takeIf { id -> workspaces.any { it.id == id && !it.isPrivate } }
+                        ?: defaultWsId
+                    sessionState.update {
+                        if (hasSessionTabAction) it
+                        else it.copy(
+                            activeWorkspaceId = targetWs,
+                            activeTabId = ""
                         )
-                    )
+                    }
                 }
-                sessionState.update {
-                    it.copy(
-                        activeWorkspaceId = savedWsId ?: targetTab.workspaceId,
-                        activeTabId = targetTab.id
-                    )
+                !savedTabId.isNullOrBlank() -> {
+                    val targetTab = allTabs.firstOrNull { it.id == savedTabId }
+                    if (targetTab != null) {
+                        if (targetTab.isUnloaded) {
+                            repository.updateTab(
+                                targetTab.copy(
+                                    isUnloaded = false,
+                                    lastAccessed = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                        val targetWs = when {
+                            !targetTab.isEssential -> targetTab.workspaceId
+                            savedWsId != null && workspaces.any { it.id == savedWsId && !it.isPrivate } -> savedWsId
+                            else -> defaultWsId
+                        }
+                        sessionState.update {
+                            if (hasSessionTabAction) it
+                            else it.copy(
+                                activeWorkspaceId = targetWs,
+                                activeTabId = targetTab.id
+                            )
+                        }
+                    } else {
+                        val fallbackWs = savedWsId?.takeIf { id -> workspaces.any { it.id == id && !it.isPrivate } }
+                            ?: defaultWsId
+                        val fallbackTab = allTabs
+                            .filter { !it.isUnloaded && !it.isPrivate && (it.workspaceId == fallbackWs || it.isEssential) }
+                            .maxByOrNull { it.lastAccessed }
+                            ?: allTabs.filter { !it.isUnloaded && !it.isPrivate }.maxByOrNull { it.lastAccessed }
+                        sessionState.update {
+                            if (hasSessionTabAction) it
+                            else it.copy(
+                                activeWorkspaceId = fallbackTab?.takeIf { !it.isEssential }?.workspaceId ?: fallbackWs,
+                                activeTabId = fallbackTab?.id ?: ""
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    val initialTab = allTabs
+                        .filter { !it.isUnloaded && !it.isPrivate }
+                        .maxByOrNull { it.lastAccessed }
+                    sessionState.update {
+                        if (hasSessionTabAction) it
+                        else it.copy(
+                            activeWorkspaceId = initialTab?.takeIf { !it.isEssential }?.workspaceId ?: defaultWsId,
+                            activeTabId = initialTab?.id ?: ""
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private fun persistActiveSessionState(workspaceId: String, tabId: String) {
+        repository.saveLastSessionStateImmediate(workspaceId, tabId)
+        viewModelScope.launch {
+            repository.saveLastSessionState(workspaceId, tabId)
         }
     }
 
@@ -683,6 +841,7 @@ class ZenBrowserViewModel(
         if (!sessionState.value.isInPictureInPictureMode) {
             lastBackgroundedAtMs = System.currentTimeMillis()
         }
+        repository.saveLastSessionStateImmediate(curWs, curTab)
         viewModelScope.launch {
             if (cfg.closePrivateOnAppClose) {
                 repository.deletePrivateTabsAndWorkspaces()
@@ -691,9 +850,7 @@ class ZenBrowserViewModel(
             val updated = cfg.copy(lastSessionTimestamp = System.currentTimeMillis())
             localSidebarConfig.value = updated
             repository.saveSidebarConfig(updated)
-            if (curWs.isNotBlank() && curTab.isNotBlank()) {
-                repository.saveLastSessionState(curWs, curTab)
-            }
+            repository.saveLastSessionState(curWs, curTab)
         }
     }
 
@@ -738,7 +895,8 @@ class ZenBrowserViewModel(
         urlBarPosition: UrlBarPosition,
         startPageGradientId: String,
         backgroundPlayEnabled: Boolean,
-        playInWindowPipEnabled: Boolean
+        playInWindowPipEnabled: Boolean,
+        homeScreenStyle: HomeScreenStyle = HomeScreenStyle.NORMAL
     ) {
         updatePrivacyToggle(normalSearchEngineId = searchEngineId)
         updateSidebarConfig {
@@ -748,7 +906,8 @@ class ZenBrowserViewModel(
                 urlBarPosition = urlBarPosition,
                 startPageGradientId = startPageGradientId,
                 backgroundPlayEnabled = backgroundPlayEnabled,
-                playInWindowPipEnabled = playInWindowPipEnabled
+                playInWindowPipEnabled = playInWindowPipEnabled,
+                homeScreenStyle = homeScreenStyle
             )
         }
         sessionState.update {
@@ -768,6 +927,8 @@ class ZenBrowserViewModel(
             it.copy(
                 isSidebarOpen = nextOpen,
                 isSidebarBoxMode = if (!nextOpen) false else it.isSidebarBoxMode,
+                isBoxFullscreen = if (!nextOpen) false else it.isBoxFullscreen,
+                isAiFullscreen = if (!nextOpen) false else it.isAiFullscreen,
                 requestSidebarSearchFocus = if (!nextOpen) false else it.requestSidebarSearchFocus
             )
         }
@@ -788,7 +949,9 @@ class ZenBrowserViewModel(
             it.copy(
                 isSidebarOpen = false,
                 isSidebarBoxMode = false,
+                isBoxFullscreen = false,
                 isAiSidePanelOpen = false,
+                isAiFullscreen = false,
                 requestSidebarSearchFocus = false
             )
         }
@@ -805,6 +968,7 @@ class ZenBrowserViewModel(
             it.copy(
                 isSidebarOpen = open,
                 isSidebarBoxMode = if (!open) false else it.isSidebarBoxMode,
+                isAiFullscreen = if (!open) false else it.isAiFullscreen,
                 requestSidebarSearchFocus = if (!open) false else it.requestSidebarSearchFocus
             )
         }
@@ -832,7 +996,9 @@ class ZenBrowserViewModel(
         sessionState.update {
             it.copy(
                 isSidebarBoxMode = enabled,
-                isAiSidePanelOpen = if (enabled) false else it.isAiSidePanelOpen
+                isBoxFullscreen = if (!enabled) false else it.isBoxFullscreen,
+                isAiSidePanelOpen = if (enabled) false else it.isAiSidePanelOpen,
+                isAiFullscreen = if (enabled) false else it.isAiFullscreen
             )
         }
     }
@@ -842,7 +1008,9 @@ class ZenBrowserViewModel(
             val next = !it.isSidebarBoxMode
             it.copy(
                 isSidebarBoxMode = next,
-                isAiSidePanelOpen = if (next) false else it.isAiSidePanelOpen
+                isBoxFullscreen = if (!next) false else it.isBoxFullscreen,
+                isAiSidePanelOpen = if (next) false else it.isAiSidePanelOpen,
+                isAiFullscreen = if (next) false else it.isAiFullscreen
             )
         }
     }
@@ -852,9 +1020,153 @@ class ZenBrowserViewModel(
             it.copy(
                 isSidebarBoxMode = true,
                 isAiSidePanelOpen = false,
+                isAiFullscreen = false,
                 activeSidebarBoxTab = tab
             )
         }
+    }
+
+    fun setBoxFullscreen(expanded: Boolean) {
+        sessionState.update {
+            it.copy(
+                isBoxFullscreen = expanded,
+                isSidebarBoxMode = if (expanded) true else it.isSidebarBoxMode,
+                isAiSidePanelOpen = if (expanded) false else it.isAiSidePanelOpen,
+                isAiFullscreen = if (expanded) false else it.isAiFullscreen
+            )
+        }
+    }
+
+    fun toggleBoxFullscreen() {
+        sessionState.update {
+            val next = !it.isBoxFullscreen
+            it.copy(
+                isBoxFullscreen = next,
+                isSidebarBoxMode = if (next) true else it.isSidebarBoxMode,
+                isAiSidePanelOpen = if (next) false else it.isAiSidePanelOpen,
+                isAiFullscreen = if (next) false else it.isAiFullscreen
+            )
+        }
+    }
+
+    fun setAiFullscreen(expanded: Boolean) {
+        sessionState.update {
+            it.copy(
+                isAiFullscreen = expanded,
+                isAiSidePanelOpen = if (expanded) true else it.isAiSidePanelOpen,
+                isSidebarBoxMode = if (expanded) false else it.isSidebarBoxMode,
+                isBoxFullscreen = if (expanded) false else it.isBoxFullscreen
+            )
+        }
+    }
+
+    fun toggleAiFullscreen() {
+        sessionState.update {
+            val next = !it.isAiFullscreen
+            it.copy(
+                isAiFullscreen = next,
+                isAiSidePanelOpen = if (next) true else it.isAiSidePanelOpen,
+                isSidebarBoxMode = if (next) false else it.isSidebarBoxMode,
+                isBoxFullscreen = if (next) false else it.isBoxFullscreen
+            )
+        }
+    }
+
+    fun recordDownloadOriginScreenPos(offset: androidx.compose.ui.geometry.Offset) {
+        pendingDownloadOrigin = offset.x to offset.y
+        pendingDownloadOriginAtMs = System.currentTimeMillis()
+    }
+
+    private fun consumePendingDownloadOrigin(): Pair<Float?, Float?> {
+        val origin = pendingDownloadOrigin
+        val age = System.currentTimeMillis() - pendingDownloadOriginAtMs
+        return if (origin != null && age in 0L..3500L) {
+            pendingDownloadOrigin = null
+            origin.first to origin.second
+        } else {
+            null to null
+        }
+    }
+
+    fun triggerDownloadAnimation(
+        fileName: String,
+        downloadId: String = UUID.randomUUID().toString(),
+        downloadedBytes: Long = 0L,
+        totalBytes: Long = 0L,
+        speedBytesPerSec: Long = 0L,
+        status: String = "downloading"
+    ) {
+        animatedDownloadIds.add(downloadId)
+        val (ox, oy) = consumePendingDownloadOrigin()
+        sessionState.update { current ->
+            current.copy(
+                statusBannerMessage = null,
+                activeDownloadPill = DownloadPillState(
+                    triggerKey = System.nanoTime(),
+                    downloadId = downloadId,
+                    fileName = fileName.ifBlank { "Download" },
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = totalBytes,
+                    speedBytesPerSec = speedBytesPerSec,
+                    status = status,
+                    originScreenX = ox,
+                    originScreenY = oy
+                )
+            )
+        }
+    }
+
+    fun dismissDownloadPill() {
+        sessionState.update { it.copy(activeDownloadPill = null) }
+    }
+
+    fun openDownloadsInBox() {
+        sessionState.update {
+            it.copy(
+                activeDownloadPill = null,
+                activeSheet = ActiveModalSheet.NONE,
+                isSidebarOpen = true,
+                isSidebarBoxMode = true,
+                isBoxFullscreen = false,
+                isAiSidePanelOpen = false,
+                isAiFullscreen = false,
+                activeSidebarBoxTab = SidebarBoxTab.DOWNLOADS
+            )
+        }
+    }
+
+    fun openDownloadsBoxFullscreen() {
+        suppressSidebarOpenUntil = 0L
+        com.example.gecko.ZenGeckoManager.onSidebarStateChanged(true)
+        sessionState.update {
+            it.copy(
+                activeDownloadPill = null,
+                activeSheet = ActiveModalSheet.NONE,
+                isCompactFullscreen = false,
+                isSidebarOpen = true,
+                isSidebarBoxMode = true,
+                isBoxFullscreen = true,
+                isAiSidePanelOpen = false,
+                isAiFullscreen = false,
+                activeSidebarBoxTab = SidebarBoxTab.DOWNLOADS,
+                requestSidebarSearchFocus = false
+            )
+        }
+    }
+
+    fun startAdmDownload(
+        sub: com.example.downloads.AdmDownloadSubmission,
+        context: android.content.Context
+    ) {
+        val task = com.example.downloads.ZenAdmManager.startDownload(sub, context)
+        triggerDownloadAnimation(
+            fileName = task.fileName,
+            downloadId = task.id,
+            downloadedBytes = task.downloadedBytes,
+            totalBytes = task.totalBytes,
+            speedBytesPerSec = task.speedBytesPerSec,
+            status = "downloading"
+        )
     }
 
     fun toggleAiSidePanel() {
@@ -862,6 +1174,7 @@ class ZenBrowserViewModel(
             val next = !it.isAiSidePanelOpen
             it.copy(
                 isAiSidePanelOpen = next,
+                isAiFullscreen = if (!next) false else it.isAiFullscreen,
                 isSidebarBoxMode = if (next) false else it.isSidebarBoxMode
             )
         }
@@ -871,6 +1184,7 @@ class ZenBrowserViewModel(
         sessionState.update {
             it.copy(
                 isAiSidePanelOpen = open,
+                isAiFullscreen = if (!open) false else it.isAiFullscreen,
                 isSidebarBoxMode = if (open) false else it.isSidebarBoxMode
             )
         }
@@ -910,6 +1224,37 @@ class ZenBrowserViewModel(
         }
     }
 
+    fun setOneTimeSearchOption(
+        searchEngineId: String?,
+        isPrivateSearch: Boolean
+    ) {
+        hasSessionTabAction = true
+        val state = uiState.value
+        val focused = state.focusedTab
+        val effectivePrivate = isPrivateSearch || (state.activeWorkspace?.isPrivate == true)
+        val updatedFocused = if (focused != null && focused.url == "zen://home" && focused.isPrivate != effectivePrivate) {
+            focused.copy(
+                isPrivate = effectivePrivate,
+                title = if (effectivePrivate) "Private Tab" else "New Tab"
+            )
+        } else null
+        sessionState.update {
+            val nextPending = if (updatedFocused != null && updatedFocused.id in it.pendingCreatedTabs) {
+                it.pendingCreatedTabs + (updatedFocused.id to updatedFocused)
+            } else it.pendingCreatedTabs
+            it.copy(
+                oneTimeSearchEngineId = searchEngineId,
+                isOneTimePrivateSearch = isPrivateSearch,
+                pendingCreatedTabs = nextPending
+            )
+        }
+        if (updatedFocused != null) {
+            viewModelScope.launch {
+                repository.updateTab(updatedFocused)
+            }
+        }
+    }
+
     fun calculateNewTabSortOrder(): Int {
         val state = uiState.value
         val openTabs = state.currentWorkspaceOpenTabs
@@ -921,6 +1266,7 @@ class ZenBrowserViewModel(
     }
 
     fun onNewTabButtonClicked() {
+        hasSessionTabAction = true
         clearOneTimeSearchOverride()
         val cfg = localSidebarConfig.value
         if (cfg.urlBarPosition == UrlBarPosition.SIDEBAR_ONLY) {
@@ -945,7 +1291,8 @@ class ZenBrowserViewModel(
                         it.copy(
                             activeTabId = newTab.id,
                             isSidebarOpen = false,
-                            isCenterTopSearchPopupVisible = true
+                            isCenterTopSearchPopupVisible = true,
+                            pendingCreatedTabs = (it.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                         )
                     }
                 } else {
@@ -953,10 +1300,12 @@ class ZenBrowserViewModel(
                         it.copy(
                             activeTabId = newTab.id,
                             isSidebarOpen = canOpenSidebarNow(),
-                            requestSidebarSearchFocus = canOpenSidebarNow()
+                            requestSidebarSearchFocus = canOpenSidebarNow(),
+                            pendingCreatedTabs = (it.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                         )
                     }
                 }
+                repository.saveLastSessionState(state.activeWorkspaceId, newTab.id)
             }
         } else {
             createNewTab("zen://home")
@@ -967,6 +1316,7 @@ class ZenBrowserViewModel(
         searchEngineId: String? = null,
         isPrivateSearch: Boolean = false
     ) {
+        hasSessionTabAction = true
         val cfg = localSidebarConfig.value
         val state = uiState.value
         val effectivePrivate = isPrivateSearch || (state.activeWorkspace?.isPrivate == true)
@@ -994,7 +1344,8 @@ class ZenBrowserViewModel(
                         isSidebarOpen = canOpenSidebarNow(),
                         requestSidebarSearchFocus = canOpenSidebarNow(),
                         oneTimeSearchEngineId = searchEngineId,
-                        isOneTimePrivateSearch = isPrivateSearch
+                        isOneTimePrivateSearch = isPrivateSearch,
+                        pendingCreatedTabs = (it.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                     )
                 }
             } else {
@@ -1004,26 +1355,34 @@ class ZenBrowserViewModel(
                         isSidebarOpen = false,
                         isCenterTopSearchPopupVisible = true,
                         oneTimeSearchEngineId = searchEngineId,
-                        isOneTimePrivateSearch = isPrivateSearch
+                        isOneTimePrivateSearch = isPrivateSearch,
+                        pendingCreatedTabs = (it.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                     )
                 }
             }
+            repository.saveLastSessionState(state.activeWorkspaceId, newTab.id)
         }
     }
 
     fun selectWorkspace(workspaceId: String) {
+        hasSessionTabAction = true
         val currentTabs = uiState.value.allTabs
         val firstWorkspaceTab = currentTabs
-            .filter { it.workspaceId == workspaceId && !it.isEssential }
+            .filter { !it.isUnloaded && it.workspaceId == workspaceId && !it.isEssential }
             .maxByOrNull { it.lastAccessed }
-            ?: currentTabs.firstOrNull { it.isEssential }
+            ?: currentTabs.firstOrNull { !it.isUnloaded && it.isEssential }
 
+        val nextTabId = firstWorkspaceTab?.id ?: ""
         sessionState.update {
             it.copy(
                 activeWorkspaceId = workspaceId,
-                activeTabId = firstWorkspaceTab?.id ?: it.activeTabId
+                activeTabId = nextTabId,
+                secondarySplitTabId = null,
+                isSplitViewEnabled = false,
+                focusedPane = FocusedPane.PRIMARY
             )
         }
+        persistActiveSessionState(workspaceId, nextTabId)
     }
 
     fun createWorkspace(
@@ -1104,7 +1463,9 @@ class ZenBrowserViewModel(
             return
         }
 
+        hasSessionTabAction = true
         val targetWsId = if (!targetTab.isEssential) targetTab.workspaceId else state.activeWorkspaceId
+        repository.saveLastSessionStateImmediate(targetWsId, tabId)
         viewModelScope.launch {
             repository.saveLastSessionState(targetWsId, tabId)
             repository.updateTab(
@@ -1162,7 +1523,17 @@ class ZenBrowserViewModel(
         val selected = state.selectedSplitTabIds
         if (selected.isEmpty()) {
             val primaryId = state.activeTabId
-            createHomepageAndOpenSplit(primaryId)
+            if (primaryId.isBlank()) {
+                sessionState.update {
+                    it.copy(
+                        isSelectingSplitTabs = false,
+                        selectedSplitTabIds = emptyList()
+                    )
+                }
+                createNewTab("zen://home")
+            } else {
+                createHomepageAndOpenSplit(primaryId)
+            }
         } else if (selected.size == 1) {
             createHomepageAndOpenSplit(selected[0])
         } else {
@@ -1266,6 +1637,7 @@ class ZenBrowserViewModel(
         isPrivate: Boolean = false,
         switchToTab: Boolean = true
     ) {
+        hasSessionTabAction = true
         val state = uiState.value
         val effectivePrivate = isPrivate || (state.activeWorkspace?.isPrivate == true)
         val sanitized = ZenPrivacyEngine.resolveInputToUrl(
@@ -1296,21 +1668,27 @@ class ZenBrowserViewModel(
             recordSanitizationMetrics(sanitized.strippedParamsCount, sanitized.upgradedToHttps)
             if (switchToTab) {
                 sessionState.update { sess ->
+                    val nextPending = (sess.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                     if (sess.isSplitViewEnabled && sess.focusedPane == FocusedPane.SECONDARY) {
                         sess.copy(
                             secondarySplitTabId = newTab.id,
                             isSidebarOpen = false,
                             isSidebarBoxMode = false,
-                            statusBannerMessage = if (effectivePrivate) "New Private Tab" else null
+                            statusBannerMessage = if (effectivePrivate) "New Private Tab" else null,
+                            pendingCreatedTabs = nextPending
                         )
                     } else {
                         sess.copy(
                             activeTabId = newTab.id,
                             isSidebarOpen = false,
                             isSidebarBoxMode = false,
-                            statusBannerMessage = if (effectivePrivate) "New Private Tab" else null
+                            statusBannerMessage = if (effectivePrivate) "New Private Tab" else null,
+                            pendingCreatedTabs = nextPending
                         )
                     }
+                }
+                if (!(sessionState.value.isSplitViewEnabled && sessionState.value.focusedPane == FocusedPane.SECONDARY)) {
+                    repository.saveLastSessionState(state.activeWorkspaceId, newTab.id)
                 }
             } else {
                 sessionState.update { sess ->
@@ -1319,7 +1697,8 @@ class ZenBrowserViewModel(
                             tabId = newTab.id,
                             title = title,
                             url = sanitized.finalUrl
-                        )
+                        ),
+                        pendingCreatedTabs = (sess.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                     )
                 }
             }
@@ -1328,6 +1707,7 @@ class ZenBrowserViewModel(
 
     fun switchToPromptedNewTab() {
         val prompt = sessionState.value.pendingNewTabSwitchPrompt ?: return
+        hasSessionTabAction = true
         sessionState.update { sess ->
             if (sess.isSplitViewEnabled && sess.focusedPane == FocusedPane.SECONDARY) {
                 sess.copy(
@@ -1344,6 +1724,10 @@ class ZenBrowserViewModel(
                     pendingNewTabSwitchPrompt = null
                 )
             }
+        }
+        val sessNow = sessionState.value
+        if (!sessNow.isSplitViewEnabled || sessNow.focusedPane != FocusedPane.SECONDARY) {
+            persistActiveSessionState(sessNow.activeWorkspaceId, prompt.tabId)
         }
     }
 
@@ -1365,6 +1749,7 @@ class ZenBrowserViewModel(
     }
 
     fun createNewTabInWorkspace(workspaceId: String) {
+        hasSessionTabAction = true
         val state = uiState.value
         val ws = state.workspaces.find { it.id == workspaceId } ?: return
         val newTab = TabEntity(
@@ -1385,9 +1770,11 @@ class ZenBrowserViewModel(
                     activeWorkspaceId = workspaceId,
                     activeTabId = newTab.id,
                     isSidebarOpen = false,
-                    isSidebarBoxMode = false
+                    isSidebarBoxMode = false,
+                    pendingCreatedTabs = (sess.pendingCreatedTabs - latestDbTabIds) + (newTab.id to newTab)
                 )
             }
+            repository.saveLastSessionState(workspaceId, newTab.id)
         }
     }
 
@@ -1413,6 +1800,7 @@ class ZenBrowserViewModel(
     }
 
     fun duplicateTab(tab: TabEntity) {
+        hasSessionTabAction = true
         val state = uiState.value
         val maxSort = (state.allTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1
         val duplicatedTab = TabEntity(
@@ -1436,6 +1824,7 @@ class ZenBrowserViewModel(
                     statusBannerMessage = "Duplicated '${tab.title.ifBlank { "Tab" }}'"
                 )
             }
+            repository.saveLastSessionState(duplicatedTab.workspaceId, duplicatedTab.id)
         }
     }
 
@@ -1464,35 +1853,50 @@ class ZenBrowserViewModel(
 
     private val downloadEventMutex = kotlinx.coroutines.sync.Mutex()
 
-    /** Live progress of a real download (list row + banner when finished). Events are applied in order. */
+    /** Live progress of a real download (list row + animated top-center popup pill). Events are applied in order. */
     fun onDownloadEvent(e: com.example.gecko.ZenDownloadEvent) {
         viewModelScope.launch {
             downloadEventMutex.withLock {
                 if (e.state == "failed") {
                     repository.deleteDownloadItem(e.id)
+                    sessionState.update { current ->
+                        if (current.activeDownloadPill?.downloadId == e.id) {
+                            current.copy(activeDownloadPill = null)
+                        } else current
+                    }
                     showBanner("Download failed: ${e.fileName}")
                     return@withLock
                 }
                 if (e.state == "cancelled") {
                     repository.deleteDownloadItem(e.id)
+                    sessionState.update { current ->
+                        if (current.activeDownloadPill?.downloadId == e.id) {
+                            current.copy(activeDownloadPill = null)
+                        } else current
+                    }
                     showBanner("Download cancelled: ${e.fileName}")
                     return@withLock
                 }
                 val done = e.state == "completed"
                 val paused = e.state == "paused"
                 val pct = if (e.totalBytes > 0) ((e.downloadedBytes * 100) / e.totalBytes).toInt().coerceIn(0, 100) else 0
+                val mappedStatus = when {
+                    done -> "completed"
+                    paused -> "paused"
+                    else -> "downloading"
+                }
+                val resolvedMime = com.example.downloads.ZenDownloader.resolveDownloadMimeType(e.fileName, e.mimeType)
+                val resolvedLocalUri = e.localUri.ifBlank {
+                    com.example.downloads.ZenDownloader.getSavedUri(e.id).orEmpty()
+                }
                 repository.insertDownloadItem(
                     DownloadItemEntity(
                         id = e.id,
                         fileName = e.fileName,
                         url = e.url,
-                        mimeType = e.mimeType,
+                        mimeType = resolvedMime,
                         totalBytes = e.totalBytes,
-                        status = when {
-                            done -> "completed"
-                            paused -> "paused"
-                            else -> "downloading"
-                        },
+                        status = mappedStatus,
                         downloadedBytes = e.downloadedBytes,
                         speedBytesPerSec = if (paused || done) 0L else e.speedBytesPerSec,
                         etaSeconds = if (!done && !paused && e.speedBytesPerSec > 0 && e.totalBytes > e.downloadedBytes)
@@ -1500,16 +1904,60 @@ class ZenBrowserViewModel(
                         totalSegments = 100,
                         completedSegments = if (done) 100 else pct,
                         isResumable = !done,
-                        sourceDomain = runCatching { java.net.URI(e.url).host ?: "" }.getOrDefault("")
+                        sourceDomain = runCatching { java.net.URI(e.url).host ?: "" }.getOrDefault(""),
+                        localUri = resolvedLocalUri
                     )
                 )
-                if (done) showBanner("Downloaded ${e.fileName}")
+
+                val isFirstSeen = animatedDownloadIds.add(e.id)
+                if (isFirstSeen && !paused) {
+                    val (ox, oy) = consumePendingDownloadOrigin()
+                    sessionState.update { current ->
+                        current.copy(
+                            statusBannerMessage = null,
+                            activeDownloadPill = DownloadPillState(
+                                triggerKey = System.nanoTime(),
+                                downloadId = e.id,
+                                fileName = e.fileName.ifBlank { "Download" },
+                                mimeType = resolvedMime,
+                                localUri = resolvedLocalUri,
+                                downloadedBytes = e.downloadedBytes,
+                                totalBytes = if (done && e.totalBytes <= 0L) e.downloadedBytes else e.totalBytes,
+                                speedBytesPerSec = if (paused || done) 0L else e.speedBytesPerSec,
+                                status = mappedStatus,
+                                originScreenX = ox,
+                                originScreenY = oy
+                            )
+                        )
+                    }
+                } else {
+                    sessionState.update { current ->
+                        val curPill = current.activeDownloadPill
+                        if (curPill != null && curPill.downloadId == e.id) {
+                            current.copy(
+                                activeDownloadPill = curPill.copy(
+                                    fileName = e.fileName.ifBlank { curPill.fileName },
+                                    mimeType = resolvedMime.ifBlank { curPill.mimeType },
+                                    localUri = resolvedLocalUri.ifBlank { curPill.localUri },
+                                    downloadedBytes = e.downloadedBytes,
+                                    totalBytes = if (e.totalBytes > 0L) e.totalBytes else if (done) e.downloadedBytes else curPill.totalBytes,
+                                    speedBytesPerSec = if (paused || done) 0L else e.speedBytesPerSec,
+                                    status = mappedStatus
+                                )
+                            )
+                        } else current
+                    }
+                }
+                if (done && sessionState.value.activeDownloadPill?.downloadId != e.id) {
+                    showBanner("Downloaded ${e.fileName}")
+                }
             }
         }
     }
 
     /** Closes every unpinned, non-essential tab of the current workspace (pinned and essential tabs are kept). */
     fun closeAllTabsInWorkspace() {
+        hasSessionTabAction = true
         val state = uiState.value
         val ids = state.allTabs.filter {
             it.workspaceId == state.activeWorkspaceId && !it.isEssential && !it.isPinned
@@ -1524,22 +1972,39 @@ class ZenBrowserViewModel(
             com.example.ui.components.ZenWebViewManager.remove(it)
         }
         val survivingFallback = state.allTabs
-            .filter { it.id !in idsSet && (it.workspaceId == state.activeWorkspaceId || it.isEssential) }
+            .filter {
+                it.id !in idsSet &&
+                    !it.isUnloaded &&
+                    (it.workspaceId == state.activeWorkspaceId || it.isEssential)
+            }
             .maxByOrNull { it.lastAccessed }
-            ?: state.allTabs.firstOrNull { it.id !in idsSet }
+        var resolvedNextWs = state.activeWorkspaceId
+        var resolvedNextTab = ""
+        sessionState.update { sess ->
+            val nextActive = if (sess.activeTabId in idsSet || sess.activeTabId.isBlank()) {
+                survivingFallback?.id ?: ""
+            } else sess.activeTabId
+            resolvedNextWs = sess.activeWorkspaceId
+            resolvedNextTab = nextActive
+            val secondaryClosed = sess.secondarySplitTabId != null && sess.secondarySplitTabId in idsSet
+            val primaryClosed = sess.activeTabId in idsSet
+            val nextSecondary = when {
+                secondaryClosed -> null
+                sess.secondarySplitTabId == nextActive -> null
+                else -> sess.secondarySplitTabId
+            }
+            sess.copy(
+                activeTabId = nextActive,
+                isSplitViewEnabled = if (primaryClosed || nextSecondary == null) false else sess.isSplitViewEnabled,
+                secondarySplitTabId = if (primaryClosed) null else nextSecondary,
+                focusedPane = if (primaryClosed || nextSecondary == null) FocusedPane.PRIMARY else sess.focusedPane,
+                desktopModeTabIds = sess.desktopModeTabIds - idsSet,
+                pendingCreatedTabs = sess.pendingCreatedTabs - idsSet
+            )
+        }
+        persistActiveSessionState(resolvedNextWs, resolvedNextTab)
         viewModelScope.launch {
             ids.forEach { repository.deleteTab(it) }
-            sessionState.update { sess ->
-                val nextActive = if (sess.activeTabId in idsSet) {
-                    survivingFallback?.id ?: sess.activeTabId
-                } else sess.activeTabId
-                val secondaryClosed = sess.secondarySplitTabId != null && sess.secondarySplitTabId in idsSet
-                sess.copy(
-                    activeTabId = nextActive,
-                    isSplitViewEnabled = if (secondaryClosed || sess.activeTabId in idsSet) false else sess.isSplitViewEnabled,
-                    secondarySplitTabId = if (secondaryClosed) null else sess.secondarySplitTabId
-                )
-            }
             showBanner("Closed ${ids.size} unpinned tabs")
         }
     }
@@ -1727,6 +2192,7 @@ class ZenBrowserViewModel(
     }
 
     fun unloadTab(tab: TabEntity) {
+        hasSessionTabAction = true
         val state = uiState.value
         val activeWorkspaceTabs = state.allTabs.filter {
             it.id != tab.id &&
@@ -1737,109 +2203,108 @@ class ZenBrowserViewModel(
             .filter { !it.isEssential }
             .maxByOrNull { it.lastAccessed }
             ?: activeWorkspaceTabs.maxByOrNull { it.lastAccessed }
-            ?: state.allTabs.filter { it.id != tab.id && !it.isUnloaded }.maxByOrNull { it.lastAccessed }
+
+        val isPrimaryBeingUnloaded = state.activeTabId == tab.id || state.activePrimaryTab?.id == tab.id
+        val isSecondaryBeingUnloaded = state.isSplitViewEnabled && state.secondarySplitTabId == tab.id
+
+        if (isPrimaryBeingUnloaded || isSecondaryBeingUnloaded) {
+            if (fallbackNonUnloadedTab != null) {
+                var nextWsToPersist = state.activeWorkspaceId
+                var nextTabToPersist = state.activeTabId
+                sessionState.update { sess ->
+                    val nextPending = if (tab.id in sess.pendingCreatedTabs) {
+                        sess.pendingCreatedTabs + (tab.id to tab.copy(isUnloaded = true))
+                    } else sess.pendingCreatedTabs
+                    val nextWsId = if (!fallbackNonUnloadedTab.isEssential) {
+                        fallbackNonUnloadedTab.workspaceId
+                    } else {
+                        sess.activeWorkspaceId
+                    }
+                    if (isSecondaryBeingUnloaded && !isPrimaryBeingUnloaded) {
+                        nextWsToPersist = sess.activeWorkspaceId
+                        nextTabToPersist = sess.activeTabId
+                        val altSecondary = activeWorkspaceTabs.firstOrNull { it.id != sess.activeTabId }
+                        if (altSecondary != null) {
+                            sess.copy(
+                                secondarySplitTabId = altSecondary.id,
+                                pendingCreatedTabs = nextPending,
+                                statusBannerMessage = "Tab unloaded • Switched to '${altSecondary.title}'"
+                            )
+                        } else {
+                            sess.copy(
+                                secondarySplitTabId = null,
+                                isSplitViewEnabled = false,
+                                focusedPane = FocusedPane.PRIMARY,
+                                pendingCreatedTabs = nextPending,
+                                statusBannerMessage = "Tab unloaded • Switched to '${state.activePrimaryTab?.title ?: "Active Tab"}'"
+                            )
+                        }
+                    } else {
+                        nextWsToPersist = nextWsId
+                        nextTabToPersist = fallbackNonUnloadedTab.id
+                        val nextSecondary = if (sess.secondarySplitTabId == fallbackNonUnloadedTab.id) {
+                            null
+                        } else {
+                            sess.secondarySplitTabId
+                        }
+                        sess.copy(
+                            activeWorkspaceId = nextWsId,
+                            activeTabId = fallbackNonUnloadedTab.id,
+                            secondarySplitTabId = nextSecondary,
+                            isSplitViewEnabled = sess.isSplitViewEnabled && nextSecondary != null,
+                            focusedPane = if (!sess.isSplitViewEnabled || nextSecondary == null) FocusedPane.PRIMARY else sess.focusedPane,
+                            pendingCreatedTabs = nextPending,
+                            statusBannerMessage = "Tab unloaded • Switched to '${fallbackNonUnloadedTab.title}'"
+                        )
+                    }
+                }
+                persistActiveSessionState(nextWsToPersist, nextTabToPersist)
+            } else {
+                // No other loaded tabs in workspace -> default to Home Screen without opening unloaded tabs or creating a new tab
+                var nextWsToPersist = state.activeWorkspaceId
+                var nextTabToPersist = state.activeTabId
+                sessionState.update { sess ->
+                    val nextPending = if (tab.id in sess.pendingCreatedTabs) {
+                        sess.pendingCreatedTabs + (tab.id to tab.copy(isUnloaded = true))
+                    } else sess.pendingCreatedTabs
+                    if (isSecondaryBeingUnloaded && !isPrimaryBeingUnloaded) {
+                        nextWsToPersist = sess.activeWorkspaceId
+                        nextTabToPersist = sess.activeTabId
+                        sess.copy(
+                            secondarySplitTabId = null,
+                            isSplitViewEnabled = false,
+                            focusedPane = FocusedPane.PRIMARY,
+                            pendingCreatedTabs = nextPending,
+                            statusBannerMessage = "Tab unloaded"
+                        )
+                    } else {
+                        nextWsToPersist = sess.activeWorkspaceId
+                        nextTabToPersist = ""
+                        sess.copy(
+                            activeTabId = "",
+                            secondarySplitTabId = null,
+                            isSplitViewEnabled = false,
+                            focusedPane = FocusedPane.PRIMARY,
+                            pendingCreatedTabs = nextPending,
+                            statusBannerMessage = "All tabs unloaded • Returned to Home Screen"
+                        )
+                    }
+                }
+                persistActiveSessionState(nextWsToPersist, nextTabToPersist)
+            }
+        } else {
+            sessionState.update { sess ->
+                if (tab.id in sess.pendingCreatedTabs) {
+                    sess.copy(pendingCreatedTabs = sess.pendingCreatedTabs + (tab.id to tab.copy(isUnloaded = true)))
+                } else sess
+            }
+            showBanner("Tab unloaded to save memory")
+        }
 
         viewModelScope.launch {
             com.example.gecko.ZenGeckoManager.removeSession(tab.id)
             com.example.ui.components.ZenWebViewManager.remove(tab.id)
             repository.updateTab(tab.copy(isUnloaded = true))
-
-            val isPrimaryBeingUnloaded = state.activeTabId == tab.id
-            val isSecondaryBeingUnloaded = state.isSplitViewEnabled && state.secondarySplitTabId == tab.id
-
-            if (isPrimaryBeingUnloaded || isSecondaryBeingUnloaded) {
-                if (fallbackNonUnloadedTab != null) {
-                    sessionState.update { sess ->
-                        val nextWsId = if (!fallbackNonUnloadedTab.isEssential) {
-                            fallbackNonUnloadedTab.workspaceId
-                        } else {
-                            sess.activeWorkspaceId
-                        }
-                        if (isSecondaryBeingUnloaded && !isPrimaryBeingUnloaded) {
-                            val altSecondary = activeWorkspaceTabs.firstOrNull { it.id != sess.activeTabId }
-                            if (altSecondary != null) {
-                                sess.copy(
-                                    secondarySplitTabId = altSecondary.id,
-                                    statusBannerMessage = "Tab unloaded • Switched to '${altSecondary.title}'"
-                                )
-                            } else {
-                                sess.copy(
-                                    secondarySplitTabId = null,
-                                    isSplitViewEnabled = false,
-                                    focusedPane = FocusedPane.PRIMARY,
-                                    statusBannerMessage = "Tab unloaded • Switched to '${state.activePrimaryTab?.title ?: "Active Tab"}'"
-                                )
-                            }
-                        } else {
-                            sess.copy(
-                                activeWorkspaceId = nextWsId,
-                                activeTabId = fallbackNonUnloadedTab.id,
-                                statusBannerMessage = "Tab unloaded • Switched to '${fallbackNonUnloadedTab.title}'"
-                            )
-                        }
-                    }
-                } else {
-                    // All tabs are unloaded -> go to Home Screen
-                    val effectivePrivate = state.activeWorkspace?.isPrivate == true
-                    val existingHomeTab = state.allTabs.firstOrNull {
-                        it.id != tab.id &&
-                            it.url == "zen://home" &&
-                            it.workspaceId == state.activeWorkspaceId &&
-                            !it.isEssential
-                    }
-                    if (existingHomeTab != null) {
-                        repository.updateTab(
-                            existingHomeTab.copy(
-                                isUnloaded = false,
-                                lastAccessed = System.currentTimeMillis()
-                            )
-                        )
-                        sessionState.update { sess ->
-                            if (isSecondaryBeingUnloaded && !isPrimaryBeingUnloaded) {
-                                sess.copy(
-                                    secondarySplitTabId = existingHomeTab.id,
-                                    statusBannerMessage = "All tabs unloaded • Returned to Home Screen"
-                                )
-                            } else {
-                                sess.copy(
-                                    activeTabId = existingHomeTab.id,
-                                    statusBannerMessage = "All tabs unloaded • Returned to Home Screen"
-                                )
-                            }
-                        }
-                    } else {
-                        val maxSortOrder = (state.allTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1
-                        val homeTab = TabEntity(
-                            id = "tab_${UUID.randomUUID().toString().take(8)}",
-                            workspaceId = state.activeWorkspaceId,
-                            title = if (effectivePrivate) "Private Tab" else "New Tab",
-                            url = "zen://home",
-                            isPinned = false,
-                            isEssential = false,
-                            isUnloaded = false,
-                            isPrivate = effectivePrivate,
-                            sortOrder = maxSortOrder,
-                            lastAccessed = System.currentTimeMillis()
-                        )
-                        repository.insertTab(homeTab)
-                        sessionState.update { sess ->
-                            if (isSecondaryBeingUnloaded && !isPrimaryBeingUnloaded) {
-                                sess.copy(
-                                    secondarySplitTabId = homeTab.id,
-                                    statusBannerMessage = "All tabs unloaded • Returned to Home Screen"
-                                )
-                            } else {
-                                sess.copy(
-                                    activeTabId = homeTab.id,
-                                    statusBannerMessage = "All tabs unloaded • Returned to Home Screen"
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                showBanner("Tab unloaded to save memory")
-            }
         }
     }
 
@@ -2166,6 +2631,8 @@ class ZenBrowserViewModel(
                 isInPictureInPictureMode = inPip,
                 isSidebarOpen = false,
                 isSidebarBoxMode = false,
+                isBoxFullscreen = false,
+                isAiFullscreen = false,
                 requestSidebarSearchFocus = false
             )
         }
@@ -2632,9 +3099,10 @@ class ZenBrowserViewModel(
     }
 
     fun navigateFocusedTab(rawInput: String) {
+        hasSessionTabAction = true
         val state = uiState.value
         val targetTab = state.focusedTab
-        val isPrivate = state.isCurrentContextPrivate
+        val isPrivate = state.isCurrentContextPrivate || state.isOneTimePrivateSearch
         val engineOverride = sessionState.value.oneTimeSearchEngineId
         val sanitized = ZenPrivacyEngine.resolveInputToUrl(
             rawInput = rawInput,
@@ -2659,7 +3127,9 @@ class ZenBrowserViewModel(
         }
 
         if (targetTab == null) {
-            createNewTab(sanitized.finalUrl, isPrivate = isPrivate)
+            if (sanitized.finalUrl != "zen://home") {
+                createNewTab(sanitized.finalUrl, isPrivate = isPrivate)
+            }
             return
         }
 
@@ -2669,21 +3139,28 @@ class ZenBrowserViewModel(
             tabForwardStacks[targetTab.id]?.clear()
         }
 
+        val effectiveTabPrivate = targetTab.isPrivate || isPrivate
         val updatedTitle = if (sanitized.finalUrl == "zen://home") {
-            if (targetTab.isPrivate) "Private Tab" else "New Tab"
+            if (effectiveTabPrivate) "Private Tab" else "New Tab"
         } else {
             ZenPrivacyEngine.extractHostDisplay(sanitized.finalUrl)
         }
+        val updatedTab = targetTab.copy(
+            url = sanitized.finalUrl,
+            title = updatedTitle,
+            isPrivate = effectiveTabPrivate,
+            isUnloaded = false,
+            lastAccessed = System.currentTimeMillis()
+        )
+        sessionState.update { sess ->
+            if (targetTab.id in sess.pendingCreatedTabs) {
+                sess.copy(pendingCreatedTabs = sess.pendingCreatedTabs + (targetTab.id to updatedTab))
+            } else sess
+        }
 
         viewModelScope.launch {
-            repository.updateTab(
-                targetTab.copy(
-                    url = sanitized.finalUrl,
-                    title = updatedTitle,
-                    isUnloaded = false,
-                    lastAccessed = System.currentTimeMillis()
-                )
-            )
+            repository.updateTab(updatedTab)
+            repository.saveLastSessionState(updatedTab.workspaceId, updatedTab.id)
         }
     }
 
@@ -2775,79 +3252,82 @@ class ZenBrowserViewModel(
     }
 
     fun closeTab(tabId: String) {
+        hasSessionTabAction = true
         val state = uiState.value
         val remainingTabs = state.allTabs.filter { it.id != tabId }
-        val remainingOpenTabsInWs = remainingTabs.filter { !it.isUnloaded && (it.workspaceId == state.activeWorkspaceId || it.isEssential) }
-        val remainingOpenTabsAnywhere = remainingTabs.filter { !it.isUnloaded }
+        val remainingOpenTabsInWs = remainingTabs.filter {
+            !it.isUnloaded && (it.workspaceId == state.activeWorkspaceId || it.isEssential)
+        }
         val fallbackOpenTab = remainingOpenTabsInWs.filter { !it.isEssential }.maxByOrNull { it.lastAccessed }
             ?: remainingOpenTabsInWs.maxByOrNull { it.lastAccessed }
-            ?: remainingOpenTabsAnywhere.maxByOrNull { it.lastAccessed }
-            ?: remainingTabs.firstOrNull { it.workspaceId == state.activeWorkspaceId }
-            ?: remainingTabs.firstOrNull()
+
+        val isPrimaryClosed = (state.activeTabId == tabId) || (state.activePrimaryTab?.id == tabId)
+        val isSecondaryClosed = state.isSplitViewEnabled && state.secondarySplitTabId == tabId
+        val showCloseNotification = state.sidebarConfig.showTabCloseNotification && state.sidebarConfig.showActionNotifications
 
         tabHistoryStacks.remove(tabId)
         tabForwardStacks.remove(tabId)
         com.example.gecko.ZenGeckoManager.removeSession(tabId)
         com.example.ui.components.ZenWebViewManager.remove(tabId)
-        sessionState.update { it.copy(desktopModeTabIds = it.desktopModeTabIds - tabId) }
+
+        var nextWsToPersist = state.activeWorkspaceId
+        var nextTabToPersist = state.activeTabId
+
+        if (fallbackOpenTab != null) {
+            sessionState.update { sess ->
+                val nextPrimary = if (isPrimaryClosed) fallbackOpenTab.id else sess.activeTabId
+                val nextSecondary = when {
+                    isSecondaryClosed -> null
+                    sess.secondarySplitTabId == nextPrimary -> null
+                    else -> sess.secondarySplitTabId
+                }
+                val updatedMedia = if (sess.mediaPlaybackState.tabId == tabId) {
+                    MediaPlaybackState(isActive = false)
+                } else sess.mediaPlaybackState
+                val nextWs = if (isPrimaryClosed && !fallbackOpenTab.isEssential) {
+                    fallbackOpenTab.workspaceId
+                } else {
+                    sess.activeWorkspaceId
+                }
+                nextWsToPersist = nextWs
+                nextTabToPersist = nextPrimary
+
+                sess.copy(
+                    activeWorkspaceId = nextWs,
+                    activeTabId = nextPrimary,
+                    secondarySplitTabId = nextSecondary,
+                    isSplitViewEnabled = sess.isSplitViewEnabled && nextSecondary != null,
+                    focusedPane = if (!sess.isSplitViewEnabled || nextSecondary == null) FocusedPane.PRIMARY else sess.focusedPane,
+                    mediaPlaybackState = updatedMedia,
+                    desktopModeTabIds = sess.desktopModeTabIds - tabId,
+                    pendingCreatedTabs = sess.pendingCreatedTabs - tabId,
+                    statusBannerMessage = if (showCloseNotification) "Tab closed • Switched to '${fallbackOpenTab.title}'" else null
+                )
+            }
+        } else {
+            // No other loaded tabs in workspace -> default to Home Screen without opening unloaded tabs or creating a new tab
+            sessionState.update { sess ->
+                val updatedMedia = if (sess.mediaPlaybackState.tabId == tabId) {
+                    MediaPlaybackState(isActive = false)
+                } else sess.mediaPlaybackState
+                nextWsToPersist = sess.activeWorkspaceId
+                nextTabToPersist = ""
+                sess.copy(
+                    activeTabId = "",
+                    secondarySplitTabId = null,
+                    isSplitViewEnabled = false,
+                    focusedPane = FocusedPane.PRIMARY,
+                    mediaPlaybackState = updatedMedia,
+                    desktopModeTabIds = sess.desktopModeTabIds - tabId,
+                    pendingCreatedTabs = sess.pendingCreatedTabs - tabId,
+                    statusBannerMessage = if (showCloseNotification) "Tab closed • Returned to Home Screen" else null
+                )
+            }
+        }
+
+        persistActiveSessionState(nextWsToPersist, nextTabToPersist)
         viewModelScope.launch {
             repository.deleteTab(tabId)
-            val isPrimaryClosed = (state.activeTabId == tabId) || (state.activePrimaryTab?.id == tabId)
-            val isSecondaryClosed = state.isSplitViewEnabled && state.secondarySplitTabId == tabId
-
-            if (fallbackOpenTab != null) {
-                if (fallbackOpenTab.isUnloaded) {
-                    repository.updateTab(
-                        fallbackOpenTab.copy(
-                            isUnloaded = false,
-                            lastAccessed = System.currentTimeMillis()
-                        )
-                    )
-                }
-                // There is another open tab available -> switch to that tab
-                sessionState.update { sess ->
-                    val nextPrimary = if (isPrimaryClosed) fallbackOpenTab.id else sess.activeTabId
-                    val nextSecondary = if (isSecondaryClosed) null else sess.secondarySplitTabId
-                    val updatedMedia = if (sess.mediaPlaybackState.tabId == tabId) {
-                        MediaPlaybackState(isActive = false)
-                    } else sess.mediaPlaybackState
-                    val nextWs = if (!fallbackOpenTab.isEssential) fallbackOpenTab.workspaceId else sess.activeWorkspaceId
-
-                    val showCloseNotification = state.sidebarConfig.showTabCloseNotification && state.sidebarConfig.showActionNotifications
-                    sess.copy(
-                        activeWorkspaceId = nextWs,
-                        activeTabId = nextPrimary,
-                        secondarySplitTabId = nextSecondary,
-                        isSplitViewEnabled = sess.isSplitViewEnabled && nextSecondary != null,
-                        mediaPlaybackState = updatedMedia,
-                        statusBannerMessage = if (showCloseNotification) "Tab closed • Switched to '${fallbackOpenTab.title}'" else null
-                    )
-                }
-            } else {
-                // No other open tabs -> switch to Home Screen!
-                val existingHomeTab = remainingTabs.firstOrNull {
-                    it.url == "zen://home" && (it.workspaceId == state.activeWorkspaceId || !it.isEssential)
-                }
-                if (existingHomeTab != null) {
-                    repository.updateTab(
-                        existingHomeTab.copy(
-                            isUnloaded = false,
-                            lastAccessed = System.currentTimeMillis()
-                        )
-                    )
-                    sessionState.update { sess ->
-                        val showCloseNotification = state.sidebarConfig.showTabCloseNotification && state.sidebarConfig.showActionNotifications
-                        sess.copy(
-                            activeTabId = existingHomeTab.id,
-                            secondarySplitTabId = null,
-                            isSplitViewEnabled = false,
-                            statusBannerMessage = if (showCloseNotification) "Tab closed • Returned to Home Screen" else null
-                        )
-                    }
-                } else {
-                    createNewTab("zen://home")
-                }
-            }
         }
     }
 
@@ -3052,7 +3532,7 @@ class ZenBrowserViewModel(
             cfg.copy(enabledSidebarTools = current)
         }
         if (wasRemoved && item == SidebarToolItem.AI_SIDE_PANEL) {
-            sessionState.update { it.copy(isAiSidePanelOpen = false) }
+            sessionState.update { it.copy(isAiSidePanelOpen = false, isAiFullscreen = false) }
         }
     }
 
@@ -3131,7 +3611,9 @@ class ZenBrowserViewModel(
         clearImage: Boolean = false,
         blurEnabled: Boolean? = null,
         blurRadius: Float? = null,
-        brightness: Float? = null
+        brightness: Float? = null,
+        showWeather: Boolean? = null,
+        showNews: Boolean? = null
     ) {
         updateSidebarConfig { cfg ->
             cfg.copy(
@@ -3144,7 +3626,18 @@ class ZenBrowserViewModel(
                 startPageImageUri = if (clearImage) null else (imageUri ?: cfg.startPageImageUri),
                 startPageBlurEnabled = blurEnabled ?: cfg.startPageBlurEnabled,
                 startPageBlurRadius = blurRadius ?: cfg.startPageBlurRadius,
-                startPageBrightness = brightness?.coerceIn(0.15f, 1.5f) ?: cfg.startPageBrightness
+                startPageBrightness = brightness?.coerceIn(0.15f, 1.5f) ?: cfg.startPageBrightness,
+                showHomeScreenWeather = showWeather ?: cfg.showHomeScreenWeather,
+                showHomeScreenNews = showNews ?: cfg.showHomeScreenNews
+            )
+        }
+    }
+
+    fun updateHomeScreenContent(showWeather: Boolean? = null, showNews: Boolean? = null) {
+        updateSidebarConfig { cfg ->
+            cfg.copy(
+                showHomeScreenWeather = showWeather ?: cfg.showHomeScreenWeather,
+                showHomeScreenNews = showNews ?: cfg.showHomeScreenNews
             )
         }
     }
@@ -3213,6 +3706,18 @@ class ZenBrowserViewModel(
         }
     }
 
+    fun updateEssentialGridConfig(
+        columnsPerRow: Int? = null,
+        maxVisibleRows: Int? = null
+    ) {
+        updateSidebarConfig { cfg ->
+            cfg.copy(
+                essentialColumnsCount = columnsPerRow?.coerceIn(2, 6) ?: cfg.essentialColumnsCount,
+                essentialMaxVisibleRows = maxVisibleRows?.coerceIn(0, 4) ?: cfg.essentialMaxVisibleRows
+            )
+        }
+    }
+
     fun moveSidebarSection(section: SidebarSectionType, direction: Int) {
         updateSidebarConfig { cfg ->
             val currentList = cfg.sectionOrder.toMutableList()
@@ -3240,14 +3745,18 @@ class ZenBrowserViewModel(
         }
     }
 
+    @Volatile
+    private var hasPendingSidebarConfigWrite: Boolean = false
     private var saveSidebarConfigJob: Job? = null
     private fun updateSidebarConfig(transform: (SidebarConfig) -> SidebarConfig) {
         val updated = transform(localSidebarConfig.value)
+        hasPendingSidebarConfigWrite = true
         localSidebarConfig.value = updated
         saveSidebarConfigJob?.cancel()
         saveSidebarConfigJob = viewModelScope.launch {
             delay(120)
             repository.saveSidebarConfig(updated)
+            hasPendingSidebarConfigWrite = false
         }
     }
 
@@ -3409,8 +3918,32 @@ class ZenBrowserViewModel(
 
     private val inFlightExtensionInstalls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
+    private fun pushLatestExtensionAssetsToGecko() {
+        val state = uiState.value
+        com.example.gecko.ZenGeckoManager.pushExtensionAssets(
+            css = state.activeInjectedCss,
+            js = state.activeInjectedJs
+        )
+    }
+
     fun syncNativeExtensions(context: android.content.Context) {
         com.example.gecko.ZenGeckoManager.init(context)
+        com.example.gecko.ZenGeckoManager.onCloseTabRequested = { tabId ->
+            closeTab(tabId)
+        }
+        com.example.gecko.ZenGeckoManager.onUpdateTabRequested = { tabId, url, active ->
+            if (!url.isNullOrBlank()) {
+                val target = uiState.value.allTabs.find { it.id == tabId }
+                if (target != null) {
+                    viewModelScope.launch {
+                        repository.updateTab(target.copy(url = url))
+                    }
+                }
+            }
+            if (active == true) {
+                selectTab(tabId)
+            }
+        }
         com.example.gecko.ZenGeckoManager.onSyncNativeExtension = { geckoId, extName, extSlug, extVer, enabled, allowPrivate ->
             viewModelScope.launch {
                 val current = repository.firefoxExtensions.first()
@@ -3447,8 +3980,8 @@ class ZenBrowserViewModel(
                             name = extName,
                             author = "Mozilla Add-ons",
                             version = extVer.ifBlank { "1.0.0" },
-                            description = "Mobile Firefox Add-on installed in Zen",
-                            category = "Firefox Mobile Add-on",
+                            description = "Firefox Add-on installed in Zen",
+                            category = "Firefox Add-on",
                             permissions = "Mozilla WebExtension permissions",
                             isInstalled = true,
                             isEnabled = enabled,
@@ -3461,6 +3994,7 @@ class ZenBrowserViewModel(
                         )
                     )
                 }
+                pushLatestExtensionAssetsToGecko()
             }
         }
         viewModelScope.launch(Dispatchers.Main) {
@@ -3488,6 +4022,14 @@ class ZenBrowserViewModel(
             if (!nextInstalled) {
                 com.example.gecko.ZenGeckoManager.uninstallNativeWebExtension(lookupKey)
                 deleteCachedXpiForSlug(lookupKey)
+                com.example.gecko.ZenGeckoManager.getAppContext()?.let { ctx ->
+                    com.example.extensions.ZenUnpackedExtensionStore.deleteAssets(
+                        ctx,
+                        extension.id,
+                        lookupKey,
+                        extension.name
+                    )
+                }
             }
             repository.updateFirefoxExtension(
                 extension.copy(
@@ -3495,6 +4037,7 @@ class ZenBrowserViewModel(
                     isEnabled = nextInstalled
                 )
             )
+            pushLatestExtensionAssetsToGecko()
             showBanner(
                 if (nextInstalled) "Installed '${extension.name}' to Zen Browser"
                 else "Removed '${extension.name}'"
@@ -3511,6 +4054,7 @@ class ZenBrowserViewModel(
                 nextEnabled
             )
             repository.updateFirefoxExtension(extension.copy(isEnabled = nextEnabled))
+            pushLatestExtensionAssetsToGecko()
             showBanner(
                 if (nextEnabled) "Enabled '${extension.name}'"
                 else "Disabled '${extension.name}'"
@@ -3526,6 +4070,7 @@ class ZenBrowserViewModel(
                 nextPrivate
             )
             repository.updateFirefoxExtension(extension.copy(allowInPrivate = nextPrivate))
+            pushLatestExtensionAssetsToGecko()
             showBanner(
                 if (nextPrivate) "Allowed '${extension.name}' in Private Tabs"
                 else "Restricted '${extension.name}' from Private Tabs"
@@ -3549,6 +4094,7 @@ class ZenBrowserViewModel(
                     jsPayload = jsPayload.trim()
                 )
             )
+            pushLatestExtensionAssetsToGecko()
             showBanner("Updated '${extension.name}' configuration")
         }
     }
@@ -3623,6 +4169,35 @@ class ZenBrowserViewModel(
         return singleUrl.takeIf { it.startsWith("https://") }
     }
 
+    private fun persistUnpackedExtensionAssets(
+        entity: FirefoxExtensionEntity,
+        parsed: com.example.extensions.ParsedWebExtension
+    ) {
+        val ctx = com.example.gecko.ZenGeckoManager.getAppContext() ?: return
+        if (parsed.unpackedFiles.isEmpty()) return
+        val meta = com.example.extensions.UnpackedExtensionMeta(
+            extKey = entity.id,
+            popupRelativePath = parsed.popupRelativePath,
+            optionsRelativePath = parsed.optionsRelativePath,
+            iconRelativePath = parsed.iconRelativePath,
+            localeMessages = parsed.localeMessages,
+            isDesktopOrigin = parsed.isCrxOrChromePackage
+        )
+        com.example.extensions.ZenUnpackedExtensionStore.saveAssets(
+            context = ctx,
+            key = entity.id,
+            files = parsed.unpackedFiles,
+            meta = meta
+        )
+    }
+
+    fun installRecommendedExtension(amoSlug: String, displayName: String) {
+        installExtensionFromAmoPage(
+            url = "https://addons.mozilla.org/en-US/firefox/addon/$amoSlug/",
+            pageTitle = displayName
+        )
+    }
+
     fun installExtensionFromAmoPage(url: String, pageTitle: String? = null) {
         when (val target = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(url)) {
             is com.example.extensions.ExtensionInstallTarget.Unsupported -> {
@@ -3644,6 +4219,74 @@ class ZenBrowserViewModel(
                 }
                 return
             }
+            is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon,
+            is com.example.extensions.ExtensionInstallTarget.DirectCrxUrl,
+            is com.example.extensions.ExtensionInstallTarget.DirectZipUrl -> {
+                val extKey = when (target) {
+                    is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon -> target.extensionId
+                    is com.example.extensions.ExtensionInstallTarget.DirectCrxUrl -> target.slug
+                    is com.example.extensions.ExtensionInstallTarget.DirectZipUrl -> target.slug
+                    else -> "chrome-extension"
+                }
+                val slugName = when (target) {
+                    is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon -> target.slug
+                    is com.example.extensions.ExtensionInstallTarget.DirectCrxUrl -> target.slug
+                    is com.example.extensions.ExtensionInstallTarget.DirectZipUrl -> target.slug
+                    else -> "chrome-extension"
+                }
+                val isZip = target is com.example.extensions.ExtensionInstallTarget.DirectZipUrl
+                val dedupeKey = "crx_${extKey.lowercase()}"
+                if (!inFlightExtensionInstalls.add(dedupeKey)) return
+
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val downloadUrl = when (target) {
+                            is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon ->
+                                com.example.extensions.ZenExtensionCompatibility.buildChromeWebStoreCrxUrl(target.extensionId)
+                            is com.example.extensions.ExtensionInstallTarget.DirectCrxUrl -> target.url
+                            is com.example.extensions.ExtensionInstallTarget.DirectZipUrl -> target.url
+                            else -> url
+                        }
+                        showBanner("Downloading '${pageTitle?.takeIf { it.isNotBlank() } ?: slugName}' extension package...")
+                        val rawBytes = downloadExtensionBytes(downloadUrl, 35 * 1024 * 1024)
+                        val fileName = if (isZip) "$slugName.zip" else "$slugName.crx"
+                        val parsed = com.example.extensions.ZenExtensionCompatibility.extractPackageMetadataAndScripts(
+                            fileName = fileName,
+                            rawBytes = rawBytes,
+                            allowNativeBackgroundOnly = true
+                        )
+                        val existing = uiState.value.firefoxExtensions.find { ext ->
+                            ext.amoSlug.equals(extKey, ignoreCase = true) ||
+                                ext.amoSlug.equals(slugName, ignoreCase = true) ||
+                                ext.name.equals(parsed.entity.name, ignoreCase = true)
+                        }
+                        val finalEntity = parsed.entity.copy(
+                            id = existing?.id ?: parsed.entity.id,
+                            amoSlug = if (target is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon) {
+                                target.extensionId
+                            } else {
+                                parsed.entity.amoSlug.ifBlank { slugName }
+                            },
+                            allowInPrivate = existing?.allowInPrivate ?: parsed.entity.allowInPrivate,
+                            isInstalled = true,
+                            isEnabled = true
+                        )
+                        persistUnpackedExtensionAssets(finalEntity, parsed)
+                        if (existing != null) {
+                            repository.updateFirefoxExtension(finalEntity)
+                        } else {
+                            repository.insertFirefoxExtension(finalEntity)
+                        }
+                        pushLatestExtensionAssetsToGecko()
+                        showBanner("Installed desktop extension '${finalEntity.name}' v${finalEntity.version}")
+                    } catch (e: Exception) {
+                        showBanner("Could not install Chrome/CRX extension: ${e.localizedMessage ?: "unsupported package"}")
+                    } finally {
+                        inFlightExtensionInstalls.remove(dedupeKey)
+                    }
+                }
+                return
+            }
             is com.example.extensions.ExtensionInstallTarget.DirectXpiUrl,
             is com.example.extensions.ExtensionInstallTarget.AmoAddon -> {
                 val slug = when (target) {
@@ -3652,6 +4295,7 @@ class ZenBrowserViewModel(
                     else -> ""
                 }
                 val isAmo = target is com.example.extensions.ExtensionInstallTarget.AmoAddon
+                val isDesktopListing = (target as? com.example.extensions.ExtensionInstallTarget.AmoAddon)?.isDesktopListing == true
                 val dedupeKey = slug.ifBlank { url }.lowercase()
                 if (!inFlightExtensionInstalls.add(dedupeKey)) {
                     return
@@ -3659,7 +4303,10 @@ class ZenBrowserViewModel(
 
                 viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     try {
-                        showBanner("Installing '${slug.ifBlank { "extension" }}' from Firefox Add-ons...")
+                        showBanner(
+                            if (isDesktopListing) "Installing desktop & mobile add-on '${slug.ifBlank { "extension" }}'..."
+                            else "Installing '${slug.ifBlank { "extension" }}' from Firefox Add-ons..."
+                        )
                         var amoDisplayName = ""
                         var amoSummary = ""
                         var amoAuthor = ""
@@ -3671,10 +4318,12 @@ class ZenBrowserViewModel(
                             val encodedSlug = java.net.URLEncoder.encode(slug, "UTF-8")
                             val androidApiUrl = "https://addons.mozilla.org/api/v5/addons/addon/$encodedSlug/?app=android"
                             val genericApiUrl = "https://addons.mozilla.org/api/v5/addons/addon/$encodedSlug/"
+                            val primaryUrl = if (isDesktopListing) genericApiUrl else androidApiUrl
+                            val fallbackUrl = if (isDesktopListing) androidApiUrl else genericApiUrl
                             val metadataJson = runCatching {
-                                org.json.JSONObject(downloadExtensionText(androidApiUrl, 1_500_000))
+                                org.json.JSONObject(downloadExtensionText(primaryUrl, 1_500_000))
                             }.getOrElse {
-                                org.json.JSONObject(downloadExtensionText(genericApiUrl, 1_500_000))
+                                org.json.JSONObject(downloadExtensionText(fallbackUrl, 1_500_000))
                             }
                             amoDisplayName = extractAmoLocalizedField(metadataJson.opt("name"))
                             amoSummary = extractAmoLocalizedField(metadataJson.opt("summary"))
@@ -3683,12 +4332,12 @@ class ZenBrowserViewModel(
                             amoVersion = currentVersion?.optString("version").orEmpty()
                             selectMobileXpiUrlFromVersion(currentVersion)
                                 ?: run {
-                                    val fallbackMetadata = org.json.JSONObject(downloadExtensionText(genericApiUrl, 1_500_000))
+                                    val fallbackMetadata = org.json.JSONObject(downloadExtensionText(fallbackUrl, 1_500_000))
                                     val fallbackVersion = fallbackMetadata.optJSONObject("current_version")
                                     if (amoVersion.isBlank()) amoVersion = fallbackVersion?.optString("version").orEmpty()
                                     selectMobileXpiUrlFromVersion(fallbackVersion)
                                 }
-                                ?: throw IllegalArgumentException("Mozilla did not provide a downloadable Mobile XPI")
+                                ?: throw IllegalArgumentException("Mozilla did not provide a downloadable XPI package")
                         }
 
                         val packageUri = java.net.URI(xpiUrl)
@@ -3755,8 +4404,8 @@ class ZenBrowserViewModel(
                             name = resolvedName,
                             author = amoAuthor.ifBlank { "Mozilla Add-ons" },
                             version = amoVersion.ifBlank { "1.0.0" },
-                            description = amoSummary.ifBlank { "Firefox Mobile Add-on installed from addons.mozilla.org" },
-                            category = "Firefox Mobile Add-on",
+                            description = amoSummary.ifBlank { "Firefox Add-on installed from addons.mozilla.org" },
+                            category = if (isDesktopListing) "Firefox Desktop Add-on" else "Firefox Mobile Add-on",
                             permissions = "Standard web permissions",
                             isInstalled = true,
                             isEnabled = true,
@@ -3779,6 +4428,9 @@ class ZenBrowserViewModel(
                             isInstalled = true,
                             isEnabled = true
                         )
+                        if (parsed != null) {
+                            persistUnpackedExtensionAssets(finalEntity, parsed)
+                        }
                         if (existing != null) {
                             repository.updateFirefoxExtension(finalEntity)
                         } else {
@@ -3790,9 +4442,10 @@ class ZenBrowserViewModel(
                                 finalEntity.allowInPrivate
                             )
                         }
+                        pushLatestExtensionAssetsToGecko()
                         showBanner(
-                            if (nativeInstalled) "Added '${finalEntity.name}' to Firefox Mobile Add-ons"
-                            else "Installed '${finalEntity.name}' from Firefox Add-ons"
+                            if (nativeInstalled) "Added '${finalEntity.name}' (Native WebExtension active)"
+                            else "Installed '${finalEntity.name}' with desktop compatibility runtime"
                         )
                     } catch (e: Exception) {
                         val fallbackExisting = uiState.value.firefoxExtensions.find { ext ->
@@ -3800,6 +4453,7 @@ class ZenBrowserViewModel(
                         }
                         if (fallbackExisting != null) {
                             repository.updateFirefoxExtension(fallbackExisting.copy(isInstalled = true, isEnabled = true))
+                            pushLatestExtensionAssetsToGecko()
                             showBanner("Enabled '${fallbackExisting.name}'")
                         } else {
                             showBanner("Could not install add-on: ${e.localizedMessage ?: "unsupported package"}")
@@ -3952,7 +4606,8 @@ class ZenBrowserViewModel(
                 jsPayload = rawScript
             )
             repository.insertFirefoxExtension(ext)
-            showBanner("Installed Desktop Userscript '$scriptName' v$scriptVersion")
+            pushLatestExtensionAssetsToGecko()
+            showBanner("Installed Userscript '$scriptName' v$scriptVersion")
         }
     }
 
@@ -3960,7 +4615,8 @@ class ZenBrowserViewModel(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val rawBytes = inputStream.readBytes()
-                if (fileName.lowercase().endsWith(".user.js")) {
+                val lowerName = fileName.lowercase()
+                if (lowerName.endsWith(".user.js") || lowerName.endsWith(".js")) {
                     installUserscript(rawBytes.toString(Charsets.UTF_8), fallbackName = fileName)
                     return@launch
                 }
@@ -3971,7 +4627,7 @@ class ZenBrowserViewModel(
                 )
                 var nativeInstalled = false
                 val ctx = com.example.gecko.ZenGeckoManager.getAppContext()
-                if (ctx != null) {
+                if (ctx != null && parsed.supportsNativeGecko) {
                     val extDir = java.io.File(ctx.filesDir, "zen_extensions").apply { mkdirs() }
                     val safeSlug = parsed.entity.amoSlug.ifBlank { parsed.entity.name }
                         .lowercase()
@@ -3985,15 +4641,100 @@ class ZenBrowserViewModel(
                         }.getOrDefault(false)
                     }
                 }
+                persistUnpackedExtensionAssets(parsed.entity, parsed)
                 repository.insertFirefoxExtension(parsed.entity)
+                pushLatestExtensionAssetsToGecko()
                 showBanner(
-                    if (nativeInstalled) "Added '${parsed.entity.name}' to Firefox Mobile Add-ons"
-                    else "Installed extension '${parsed.entity.name}'"
+                    when {
+                        nativeInstalled -> "Added '${parsed.entity.name}' (Native WebExtension)"
+                        parsed.isCrxOrChromePackage -> "Installed Desktop/CRX extension '${parsed.entity.name}'"
+                        else -> "Installed extension '${parsed.entity.name}'"
+                    }
                 )
             } catch (e: Exception) {
                 showBanner("Could not import extension: ${e.localizedMessage ?: "invalid or unsupported package"}")
             } finally {
                 runCatching { inputStream.close() }
+            }
+        }
+    }
+
+    fun importUnpackedExtensionDirectory(context: android.content.Context, treeUri: android.net.Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val resolver = context.contentResolver
+                val rootDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+                val rootDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+                var folderDisplayName = rootDocId.substringAfterLast('/').substringAfterLast(':')
+                    .ifBlank { "unpacked_extension" }
+                runCatching {
+                    resolver.query(
+                        rootDocUri,
+                        arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val dn = c.getString(0)
+                            if (!dn.isNullOrBlank()) folderDisplayName = dn
+                        }
+                    }
+                }
+
+                val filesMap = linkedMapOf<String, ByteArray>()
+                var totalBytes = 0L
+
+                fun traverseDirectory(parentDocId: String, prefix: String) {
+                    if (filesMap.size >= 400 || totalBytes > 24L * 1024 * 1024) return
+                    val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                    resolver.query(
+                        childrenUri,
+                        arrayOf(
+                            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+                        ),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val idIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeIdx = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        while (cursor.moveToNext() && filesMap.size < 400 && totalBytes <= 24L * 1024 * 1024) {
+                            val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                            val name = if (nameIdx >= 0) cursor.getString(nameIdx) else continue
+                            val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
+                            val relPath = if (prefix.isBlank()) name else "$prefix/$name"
+                            if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                                traverseDirectory(docId, relPath)
+                            } else {
+                                val fileUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                val bytes = runCatching {
+                                    resolver.openInputStream(fileUri)?.use { it.readBytes() }
+                                }.getOrNull() ?: continue
+                                if (bytes.size <= 2 * 1024 * 1024) {
+                                    totalBytes += bytes.size
+                                    filesMap[relPath] = bytes
+                                }
+                            }
+                        }
+                    }
+                }
+
+                traverseDirectory(rootDocId, "")
+                val parsed = com.example.extensions.ZenExtensionCompatibility.extractUnpackedFilesAndMetadata(
+                    folderName = folderDisplayName,
+                    rawFiles = filesMap,
+                    allowNativeBackgroundOnly = true
+                )
+                persistUnpackedExtensionAssets(parsed.entity, parsed)
+                repository.insertFirefoxExtension(parsed.entity)
+                pushLatestExtensionAssetsToGecko()
+                showBanner("Loaded unpacked extension '${parsed.entity.name}' v${parsed.entity.version}")
+            } catch (e: Exception) {
+                showBanner("Could not load unpacked folder: ${e.localizedMessage ?: "missing manifest.json"}")
             }
         }
     }
@@ -4007,22 +4748,34 @@ class ZenBrowserViewModel(
             pendingLoginAttempts.remove(id)
         }
         val survivingFallback = state.allTabs
-            .filter { it.id !in clearedIds && (it.workspaceId == state.activeWorkspaceId || it.isEssential) }
+            .filter {
+                it.id !in clearedIds &&
+                    !it.isUnloaded &&
+                    (it.workspaceId == state.activeWorkspaceId || it.isEssential)
+            }
             .maxByOrNull { it.lastAccessed }
-            ?: state.allTabs.firstOrNull { it.id !in clearedIds }
+        sessionState.update { sess ->
+            val nextActive = if (sess.activeTabId in clearedIds || sess.activeTabId.isBlank()) {
+                survivingFallback?.id ?: ""
+            } else sess.activeTabId
+            val secondaryClosed = sess.secondarySplitTabId != null && sess.secondarySplitTabId in clearedIds
+            val primaryClosed = sess.activeTabId in clearedIds
+            val nextSecondary = when {
+                secondaryClosed -> null
+                sess.secondarySplitTabId == nextActive -> null
+                else -> sess.secondarySplitTabId
+            }
+            sess.copy(
+                activeTabId = nextActive,
+                isSplitViewEnabled = if (primaryClosed || nextSecondary == null) false else sess.isSplitViewEnabled,
+                secondarySplitTabId = if (primaryClosed) null else nextSecondary,
+                focusedPane = if (primaryClosed || nextSecondary == null) FocusedPane.PRIMARY else sess.focusedPane,
+                desktopModeTabIds = sess.desktopModeTabIds - clearedIds,
+                pendingCreatedTabs = sess.pendingCreatedTabs - clearedIds
+            )
+        }
         viewModelScope.launch {
             repository.clearUnpinnedTabs()
-            sessionState.update { sess ->
-                val nextActive = if (sess.activeTabId in clearedIds) {
-                    survivingFallback?.id ?: sess.activeTabId
-                } else sess.activeTabId
-                val secondaryClosed = sess.secondarySplitTabId != null && sess.secondarySplitTabId in clearedIds
-                sess.copy(
-                    activeTabId = nextActive,
-                    isSplitViewEnabled = if (secondaryClosed || sess.activeTabId in clearedIds) false else sess.isSplitViewEnabled,
-                    secondarySplitTabId = if (secondaryClosed) null else sess.secondarySplitTabId
-                )
-            }
             onCleared()
         }
     }
@@ -4330,8 +5083,42 @@ class ZenBrowserViewModel(
             return
         }
         viewModelScope.launch {
-            backup.workspaces.forEach { repository.insertWorkspace(it) }
-            backup.tabs.forEach { repository.insertTab(it) }
+            // Close active Gecko sessions
+            uiState.value.allTabs.forEach { tab ->
+                com.example.gecko.ZenGeckoManager.removeSession(tab.id)
+            }
+
+            // Clear existing tabs and history to overwrite per requirement
+            repository.clearAllTabs()
+            repository.clearAllHistory()
+
+            if (backup.workspaces.isNotEmpty()) {
+                repository.clearAllWorkspaces()
+                backup.workspaces.forEach { repository.insertWorkspace(it) }
+            }
+
+            var activeRestoredTabId: String? = null
+            var activeRestoredWsId: String = backup.workspaces.firstOrNull()?.id ?: "default"
+
+            if (backup.tabs.isNotEmpty()) {
+                backup.tabs.forEach { repository.insertTab(it) }
+                activeRestoredTabId = backup.tabs.firstOrNull()?.id
+                activeRestoredWsId = backup.tabs.firstOrNull()?.workspaceId ?: activeRestoredWsId
+            } else {
+                val fallbackTabId = java.util.UUID.randomUUID().toString()
+                repository.insertTab(
+                    com.example.data.TabEntity(
+                        id = fallbackTabId,
+                        workspaceId = activeRestoredWsId,
+                        title = "New Tab",
+                        url = "zen://home",
+                        sortOrder = 0,
+                        lastAccessed = System.currentTimeMillis()
+                    )
+                )
+                activeRestoredTabId = fallbackTabId
+            }
+
             backup.shortcuts.forEach { repository.insertHomeShortcut(it) }
             backup.customSearchEngines.forEach { repository.insertCustomSearchEngine(it) }
             backup.passwords.forEach { repository.insertPassword(it) }
@@ -4340,6 +5127,18 @@ class ZenBrowserViewModel(
             }
             backup.sitePreferences.forEach { repository.saveSitePreference(it) }
             backup.history.forEach { repository.insertHistoryEntry(it) }
+
+            if (activeRestoredTabId != null) {
+                sessionState.update {
+                    it.copy(
+                        activeTabId = activeRestoredTabId,
+                        activeWorkspaceId = activeRestoredWsId,
+                        splitViewActive = false,
+                        secondarySplitTabId = null
+                    )
+                }
+            }
+
             updateSidebarConfig { cfg ->
                 cfg.copy(
                     readingTheme = com.example.data.ReadingTheme.fromId(backup.readingTheme),
@@ -4350,9 +5149,97 @@ class ZenBrowserViewModel(
                     autoUnloadMinutes = backup.autoUnloadMinutes.coerceAtLeast(0)
                 )
             }
-            val msg = "Restored ${backup.tabs.size} tabs, ${backup.workspaces.size} spaces & ${backup.passwords.size} passwords"
+            val msg = "Restored and overwritten ${backup.tabs.size} tabs, ${backup.history.size} history & ${backup.workspaces.size} workspaces"
             showBanner(msg)
             onDone(true, msg)
+        }
+    }
+
+    fun resetEverythingToDefaults() {
+        viewModelScope.launch {
+            // Close active Gecko sessions
+            uiState.value.allTabs.forEach { tab ->
+                com.example.gecko.ZenGeckoManager.removeSession(tab.id)
+            }
+
+            // Wipe database tables
+            repository.clearAllTabs()
+            repository.clearAllHistory()
+            repository.clearAllWorkspaces()
+            repository.clearAllOfflinePages()
+            repository.clearAllDownloads()
+
+            // Seed default workspaces
+            val defaultWs = com.example.data.WorkspaceEntity(
+                id = "default",
+                name = "Personal",
+                iconKey = "folder",
+                accentThemeId = "cyan",
+                sortOrder = 0
+            )
+            val workWs = com.example.data.WorkspaceEntity(
+                id = "work",
+                name = "Work",
+                iconKey = "briefcase",
+                accentThemeId = "purple",
+                sortOrder = 1
+            )
+            repository.insertWorkspace(defaultWs)
+            repository.insertWorkspace(workWs)
+
+            // Seed initial tab
+            val freshTabId = java.util.UUID.randomUUID().toString()
+            val freshTab = com.example.data.TabEntity(
+                id = freshTabId,
+                workspaceId = "default",
+                title = "New Tab",
+                url = "zen://home",
+                sortOrder = 0,
+                lastAccessed = System.currentTimeMillis()
+            )
+            repository.insertTab(freshTab)
+
+            // Reset home shortcuts
+            val defaultShortcuts = listOf(
+                com.example.data.HomeShortcutEntity("sc_1", "Google", "https://google.com", 0),
+                com.example.data.HomeShortcutEntity("sc_2", "YouTube", "https://youtube.com", 1),
+                com.example.data.HomeShortcutEntity("sc_3", "GitHub", "https://github.com", 2),
+                com.example.data.HomeShortcutEntity("sc_4", "Reddit", "https://reddit.com", 3),
+                com.example.data.HomeShortcutEntity("sc_5", "Wikipedia", "https://wikipedia.org", 4),
+                com.example.data.HomeShortcutEntity("sc_6", "Hacker News", "https://news.ycombinator.com", 5),
+                com.example.data.HomeShortcutEntity("sc_7", "Perplexity", "https://perplexity.ai", 6)
+            )
+            defaultShortcuts.forEach { repository.insertHomeShortcut(it) }
+
+            // Reset preferences in DataStore
+            val freshSidebarCfg = com.example.data.SidebarConfig()
+            val freshPrivacyCfg = com.example.data.PrivacyConfig()
+            repository.saveSidebarConfig(freshSidebarCfg)
+            repository.savePrivacyConfig(freshPrivacyCfg)
+            localSidebarConfig.value = freshSidebarCfg
+            localPrivacyConfig.value = freshPrivacyCfg
+
+            // Reset session
+            sessionState.update {
+                it.copy(
+                    activeTabId = freshTabId,
+                    activeWorkspaceId = "default",
+                    isSidebarOpen = false,
+                    splitViewActive = false,
+                    secondarySplitTabId = null,
+                    activeModalSheet = null,
+                    showCustomColorPicker = false,
+                    showAdBlockStatsModal = false,
+                    showMediaCaptureSheet = false,
+                    showBoxPanel = false,
+                    activeAiSidePanel = null,
+                    activeFindInPageTabId = null,
+                    isFindInPageVisible = false,
+                    isDesktopMode = false,
+                    currentZoomPercent = 100,
+                    statusBannerMessage = "Browser reset to factory defaults"
+                )
+            }
         }
     }
 

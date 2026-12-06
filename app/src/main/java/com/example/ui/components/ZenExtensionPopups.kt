@@ -8,6 +8,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,7 +105,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FirefoxExtensionEntity
+import com.example.extensions.ZenUnpackedExtensionStore
+import com.example.gecko.ZenGeckoManager
+import com.example.privacy.ZenPrivacyEngine
 import com.example.ui.ZenBrowserUiState
 
 /**
@@ -128,6 +135,8 @@ fun ZenExtensionsMenuPopup(
     onOpenManageExtensions: () -> Unit,
     onSavePageOffline: () -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val nativeActionStates by ZenGeckoManager.nativeActionStates.collectAsStateWithLifecycle()
     val installedExtensions = remember(uiState.firefoxExtensions) {
         val list = uiState.firefoxExtensions.filter { it.isInstalled }.toMutableList()
         // Ensure uBlock Origin is first in the grid
@@ -149,12 +158,20 @@ fun ZenExtensionsMenuPopup(
                 .background(Color(0x75000000))
                 .clickable { onDismiss() }
                 .padding(horizontal = 14.dp, vertical = 32.dp),
-            contentAlignment = Alignment.CenterStart
+            contentAlignment = if (uiState.sidebarConfig.position == com.example.data.SidebarPosition.RIGHT) {
+                Alignment.CenterEnd
+            } else {
+                Alignment.CenterStart
+            }
         ) {
             Surface(
                 modifier = Modifier
                     .width(300.dp)
-                    .clickable(enabled = false) {}
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
                     .shadow(30.dp, RoundedCornerShape(16.dp))
                     .testTag("zen_extensions_menu_popup"),
                 shape = RoundedCornerShape(16.dp),
@@ -256,8 +273,30 @@ fun ZenExtensionsMenuPopup(
                         maxItemsInEachRow = 4
                     ) {
                         installedExtensions.forEach { ext ->
+                            val nativeUi = remember(ext.id, ext.amoSlug, ext.name, nativeActionStates) {
+                                lookupNativeActionUi(ext, nativeActionStates)
+                            }
+                            val unpackedBmp = remember(ext.id, ext.amoSlug, ext.name) {
+                                if (nativeUi?.iconBitmap == null) {
+                                    ZenUnpackedExtensionStore.loadIconBitmap(context, ext.id, ext.amoSlug, ext.name)
+                                } else null
+                            }
+                            val liveBadgeText = when {
+                                !nativeUi?.badgeText.isNullOrBlank() -> nativeUi?.badgeText
+                                ext.id == "ff_ublock_origin" && uiState.recentBlockedEvents.isNotEmpty() -> {
+                                    val c = uiState.recentBlockedEvents.size
+                                    if (c > 99) "99+" else c.toString()
+                                }
+                                else -> null
+                            }
+                            val liveBadgeBg = nativeUi?.badgeBackgroundColor?.let { Color(it) }
+                                ?: if (ext.id == "ff_ublock_origin") Color(0xFF4B5563) else Color(0xFFF97316)
+
                             ExtensionGridTile(
                                 extension = ext,
+                                iconBitmap = nativeUi?.iconBitmap ?: unpackedBmp,
+                                badgeText = liveBadgeText,
+                                badgeBgColor = liveBadgeBg,
                                 onClick = {
                                     onSelectExtension(ext)
                                 }
@@ -430,24 +469,32 @@ fun ZenExtensionsMenuPopup(
     }
 }
 
+private fun lookupNativeActionUi(
+    extension: FirefoxExtensionEntity,
+    nativeStates: Map<String, ZenGeckoManager.NativeExtensionActionUi>
+): ZenGeckoManager.NativeExtensionActionUi? {
+    val candidates = listOf(extension.amoSlug, extension.id, extension.name)
+        .filter { it.isNotBlank() }
+    for (candidate in candidates) {
+        nativeStates[candidate]?.let { return it }
+        ZenGeckoManager.getNativeActionUi(candidate)?.let { return it }
+    }
+    return null
+}
+
 /**
- * 4x4 Grid Tile for an extension (matches Image 1).
+ * 4x4 Grid Tile for an extension displaying real native/unpacked icons & badges.
  */
 @Composable
 private fun ExtensionGridTile(
     extension: FirefoxExtensionEntity,
+    iconBitmap: android.graphics.Bitmap? = null,
+    badgeText: String? = null,
+    badgeBgColor: Color = Color(0xFFF97316),
     onClick: () -> Unit
 ) {
     val icon = resolveExtensionIcon(extension.id)
     val iconColor = resolveExtensionColor(extension.id, extension.isEnabled)
-    val badgeCount = when (extension.id) {
-        "ff_ublock_origin" -> "14"
-        "ff_privacy_badger" -> "5"
-        "ff_sponsorblock" -> "1"
-        "ff_return_dislike" -> "98%"
-        "ff_violentmonkey" -> "2"
-        else -> null
-    }
 
     Box(
         modifier = Modifier
@@ -458,24 +505,33 @@ private fun ExtensionGridTile(
             .testTag("extension_tile_${extension.id}"),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = extension.name,
-            tint = iconColor,
-            modifier = Modifier.size(24.dp)
-        )
+        if (iconBitmap != null) {
+            Image(
+                bitmap = iconBitmap.asImageBitmap(),
+                contentDescription = extension.name,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = extension.name,
+                tint = iconColor,
+                modifier = Modifier.size(24.dp)
+            )
+        }
 
-        // Badge counter at top (e.g., uBlock "14", Badger "5")
-        if (badgeCount != null && extension.isEnabled) {
+        if (!badgeText.isNullOrBlank() && extension.isEnabled) {
             Surface(
                 shape = RoundedCornerShape(4.dp),
-                color = if (extension.id == "ff_ublock_origin") Color(0xFF4B5563) else Color(0xFFF97316),
+                color = badgeBgColor,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .offset(x = (-4).dp, y = 4.dp)
             ) {
                 Text(
-                    text = badgeCount,
+                    text = badgeText,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -489,7 +545,9 @@ private fun ExtensionGridTile(
 
 /**
  * Laptop-Style Floating Options Window:
- * Recreates the exact authentic uBlock Origin popup (Image 2) or custom options window for other extensions.
+ * Automatically opens real native GeckoView WebExtension popups (from `.xpi` add-ons) or
+ * interactive unpacked HTML popups (from `.crx`/`.zip`/folder extensions), falling back to
+ * live Zen controls when no HTML popup bundle is attached.
  */
 @Composable
 fun ZenExtensionFloatingPopup(
@@ -501,16 +559,59 @@ fun ZenExtensionFloatingPopup(
     onLaunchUblockElementPicker: () -> Unit,
     onRunScript: (String) -> Unit,
     onReloadTab: () -> Unit,
-    onOpenExtensionSettings: () -> Unit
+    onOpenExtensionSettings: () -> Unit,
+    uiState: ZenBrowserUiState? = null,
+    onOpenUrlInTab: (String) -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lookupKey = remember(extension.id, extension.amoSlug, extension.name) {
+        extension.amoSlug.ifBlank { extension.name.ifBlank { extension.id } }
+    }
+    val hasNativePopup = remember(lookupKey, extension.isEnabled) {
+        extension.isEnabled && ZenGeckoManager.hasNativePopupOrOptions(lookupKey)
+    }
+    val unpackedPopupFile = remember(extension.id, extension.amoSlug, extension.name, extension.isEnabled) {
+        if (extension.isEnabled) {
+            ZenUnpackedExtensionStore.resolvePopupFile(context, extension.id, extension.amoSlug, extension.name)
+        } else null
+    }
+    val unpackedOptionsFile = remember(extension.id, extension.amoSlug, extension.name, extension.isEnabled) {
+        if (extension.isEnabled) {
+            ZenUnpackedExtensionStore.resolveOptionsFile(context, extension.id, extension.amoSlug, extension.name)
+        } else null
+    }
+
     var nativePopupSession by remember { mutableStateOf<org.mozilla.geckoview.GeckoSession?>(null) }
+    var activeUnpackedHtmlFile by remember(extension.id) { mutableStateOf(unpackedPopupFile) }
+    var nativeAutoLaunchAttempted by remember(extension.id) { mutableStateOf(false) }
+
+    // Automatically open native GeckoView extension popup when the extension is backed by a real native XPI
+    androidx.compose.runtime.LaunchedEffect(extension.id, hasNativePopup) {
+        if (hasNativePopup && !nativeAutoLaunchAttempted) {
+            nativeAutoLaunchAttempted = true
+            ZenGeckoManager.openNativeExtensionPopup(lookupKey) { sess ->
+                if (sess != null) {
+                    nativePopupSession = sess
+                }
+            }
+        }
+    }
 
     androidx.compose.runtime.DisposableEffect(nativePopupSession) {
         val currentSession = nativePopupSession
+        if (currentSession != null) {
+            ZenGeckoManager.registerPopupCloseCallback(currentSession) {
+                nativePopupSession = null
+                onDismiss()
+            }
+        }
         onDispose {
-            runCatching {
-                if (currentSession != null && currentSession.isOpen) {
-                    currentSession.close()
+            if (currentSession != null) {
+                ZenGeckoManager.unregisterPopupCloseCallback(currentSession)
+                runCatching {
+                    if (currentSession.isOpen) {
+                        currentSession.close()
+                    }
                 }
             }
         }
@@ -519,14 +620,20 @@ fun ZenExtensionFloatingPopup(
     if (nativePopupSession != null) {
         val session = nativePopupSession!!
         Dialog(
-            onDismissRequest = { nativePopupSession = null },
+            onDismissRequest = {
+                nativePopupSession = null
+                onDismiss()
+            },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0x99000000))
-                    .clickable { nativePopupSession = null }
+                    .clickable {
+                        nativePopupSession = null
+                        onDismiss()
+                    }
                     .padding(horizontal = 16.dp, vertical = 28.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -535,7 +642,11 @@ fun ZenExtensionFloatingPopup(
                         .widthIn(min = 300.dp, max = 420.dp)
                         .fillMaxWidth(0.94f)
                         .heightIn(min = 320.dp, max = 560.dp)
-                        .clickable(enabled = false) {}
+                        .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
                         .shadow(28.dp, RoundedCornerShape(20.dp))
                         .testTag("native_gecko_extension_popup_dialog"),
                     shape = RoundedCornerShape(20.dp),
@@ -551,6 +662,20 @@ fun ZenExtensionFloatingPopup(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            IconButton(
+                                onClick = {
+                                    nativePopupSession = null
+                                    onBackToMenu()
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color(0xFFD4D4D8),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Text(
                                 text = extension.name,
                                 style = MaterialTheme.typography.titleSmall,
@@ -558,10 +683,14 @@ fun ZenExtensionFloatingPopup(
                                 color = Color(0xFFF4F4F6),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center
                             )
                             IconButton(
-                                onClick = { nativePopupSession = null },
+                                onClick = {
+                                    nativePopupSession = null
+                                    onDismiss()
+                                },
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(
@@ -594,6 +723,174 @@ fun ZenExtensionFloatingPopup(
                 }
             }
         }
+        return
+    }
+
+    val htmlFileToRender = activeUnpackedHtmlFile
+    if (htmlFileToRender != null && htmlFileToRender.exists()) {
+        val baseDir = remember(extension.id, extension.amoSlug, extension.name) {
+            listOf(extension.id, extension.amoSlug, extension.name)
+                .filter { it.isNotBlank() }
+                .map { ZenUnpackedExtensionStore.extensionDir(context, it) }
+                .firstOrNull { it.exists() }
+                ?: htmlFileToRender.parentFile
+                ?: context.filesDir
+        }
+        val meta = remember(extension.id, extension.amoSlug, extension.name) {
+            ZenUnpackedExtensionStore.readMeta(context, extension.id, extension.amoSlug, extension.name)
+        }
+        val standaloneHtml = remember(htmlFileToRender.absolutePath, meta) {
+            ZenUnpackedExtensionStore.buildStandalonePopupHtml(
+                baseDir = baseDir,
+                htmlFile = htmlFileToRender,
+                shimScript = ZenPrivacyEngine.buildDesktopWebExtensionShimScript(),
+                localeMessages = meta?.localeMessages ?: emptyMap()
+            )
+        }
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x99000000))
+                    .clickable { onDismiss() }
+                    .padding(horizontal = 16.dp, vertical = 28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .widthIn(min = 300.dp, max = 420.dp)
+                        .fillMaxWidth(0.94f)
+                        .heightIn(min = 320.dp, max = 560.dp)
+                        .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                        .shadow(28.dp, RoundedCornerShape(20.dp))
+                        .testTag("unpacked_extension_html_popup_dialog"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF161820),
+                    border = BorderStroke(1.dp, Color(0xFF2E3240))
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF1E222D))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBackToMenu, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color(0xFFD4D4D8),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = extension.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF4F4F6),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center
+                            )
+                            if (unpackedOptionsFile != null && activeUnpackedHtmlFile?.absolutePath != unpackedOptionsFile.absolutePath) {
+                                IconButton(
+                                    onClick = { activeUnpackedHtmlFile = unpackedOptionsFile },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Extension Options",
+                                        tint = Color(0xFFD4D4D8),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenExtensionSettings()
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreHoriz,
+                                    contentDescription = "Manage Extension",
+                                    tint = Color(0xFFD4D4D8),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = Color(0xFFD4D4D8),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory = { ctx ->
+                                android.webkit.WebView(ctx).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.allowFileAccess = true
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    webViewClient = object : android.webkit.WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: android.webkit.WebView?,
+                                            request: android.webkit.WebResourceRequest?
+                                        ): Boolean {
+                                            val url = request?.url?.toString().orEmpty()
+                                            if (url.startsWith("http://") || url.startsWith("https://")) {
+                                                onOpenUrlInTab(url)
+                                                onDismiss()
+                                                return true
+                                            }
+                                            return false
+                                        }
+                                    }
+                                    loadDataWithBaseURL(
+                                        android.net.Uri.fromFile(htmlFileToRender.parentFile ?: baseDir).toString() + "/",
+                                        standaloneHtml,
+                                        "text/html",
+                                        "UTF-8",
+                                        null
+                                    )
+                                }
+                            },
+                            update = { wv ->
+                                val tagPath = htmlFileToRender.absolutePath
+                                if (wv.tag != tagPath) {
+                                    wv.tag = tagPath
+                                    wv.loadDataWithBaseURL(
+                                        android.net.Uri.fromFile(htmlFileToRender.parentFile ?: baseDir).toString() + "/",
+                                        standaloneHtml,
+                                        "text/html",
+                                        "UTF-8",
+                                        null
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+        return
     }
 
     Dialog(
@@ -610,10 +907,10 @@ fun ZenExtensionFloatingPopup(
         ) {
             when (extension.id) {
                 "ff_ublock_origin" -> {
-                    // Exact authentic uBlock Origin window (Image 2)
                     AuthenticUblockOriginDialogContent(
                         activeDomain = activeTabDomain,
                         isEnabled = extension.isEnabled,
+                        uiState = uiState,
                         onTogglePower = onToggleEnabled,
                         onLaunchElementPicker = onLaunchUblockElementPicker,
                         onRunScript = onRunScript,
@@ -624,7 +921,6 @@ fun ZenExtensionFloatingPopup(
                     )
                 }
                 "ff_dark_reader" -> {
-                    // Authentic Dark Reader dialog
                     AuthenticDarkReaderDialogContent(
                         activeDomain = activeTabDomain,
                         isEnabled = extension.isEnabled,
@@ -640,6 +936,7 @@ fun ZenExtensionFloatingPopup(
                     AuthenticPrivacyBadgerDialogContent(
                         activeDomain = activeTabDomain,
                         isEnabled = extension.isEnabled,
+                        uiState = uiState,
                         onTogglePower = onToggleEnabled,
                         onReloadTab = onReloadTab,
                         onOpenSettings = onOpenExtensionSettings,
@@ -662,6 +959,7 @@ fun ZenExtensionFloatingPopup(
                     AuthenticBitwardenDialogContent(
                         activeDomain = activeTabDomain,
                         isEnabled = extension.isEnabled,
+                        uiState = uiState,
                         onTogglePower = onToggleEnabled,
                         onClose = onDismiss,
                         onBackToMenu = onBackToMenu
@@ -671,6 +969,7 @@ fun ZenExtensionFloatingPopup(
                     AuthenticViolentmonkeyDialogContent(
                         activeDomain = activeTabDomain,
                         isEnabled = extension.isEnabled,
+                        uiState = uiState,
                         onTogglePower = onToggleEnabled,
                         onReloadTab = onReloadTab,
                         onOpenSettings = onOpenExtensionSettings,
@@ -689,7 +988,6 @@ fun ZenExtensionFloatingPopup(
                     )
                 }
                 else -> {
-                    // General extension dialog (with native GeckoView popup & options support)
                     AuthenticGeneralExtensionDialogContent(
                         extension = extension,
                         activeDomain = activeTabDomain,
@@ -697,8 +995,7 @@ fun ZenExtensionFloatingPopup(
                         onRunScript = onRunScript,
                         onReloadTab = onReloadTab,
                         onOpenNativePopup = {
-                            val lookup = extension.amoSlug.ifBlank { extension.name.ifBlank { extension.id } }
-                            com.example.gecko.ZenGeckoManager.openNativeExtensionPopup(lookup) { sess ->
+                            ZenGeckoManager.openNativeExtensionPopup(lookupKey) { sess ->
                                 if (sess != null) {
                                     nativePopupSession = sess
                                 } else {
@@ -707,9 +1004,10 @@ fun ZenExtensionFloatingPopup(
                             }
                         },
                         onOpenNativeOptions = {
-                            val lookup = extension.amoSlug.ifBlank { extension.name.ifBlank { extension.id } }
-                            if (com.example.gecko.ZenGeckoManager.openNativeExtensionOptions(lookup)) {
+                            if (ZenGeckoManager.openNativeExtensionOptions(lookupKey)) {
                                 onDismiss()
+                            } else if (unpackedOptionsFile != null) {
+                                activeUnpackedHtmlFile = unpackedOptionsFile
                             } else {
                                 onOpenExtensionSettings()
                             }
@@ -740,6 +1038,7 @@ fun ZenExtensionFloatingPopup(
 private fun AuthenticUblockOriginDialogContent(
     activeDomain: String,
     isEnabled: Boolean,
+    uiState: ZenBrowserUiState?,
     onTogglePower: () -> Unit,
     onLaunchElementPicker: () -> Unit,
     onRunScript: (String) -> Unit,
@@ -748,11 +1047,13 @@ private fun AuthenticUblockOriginDialogContent(
     onClose: () -> Unit,
     onBackToMenu: () -> Unit
 ) {
-    val cleanDomain = if (activeDomain.isNotBlank() && activeDomain != "New Tab") {
-        if (!activeDomain.startsWith("www.") && activeDomain.contains(".")) "www.$activeDomain" else activeDomain
-    } else {
-        "www.ecosia.org"
+    val cleanDomain = activeDomain.takeIf { it.isNotBlank() && it != "New Tab" } ?: "Zen Home"
+    val recentBlocked = uiState?.recentBlockedEvents.orEmpty()
+    val blockedOnPage = if (isEnabled) recentBlocked.size else 0
+    val blockedHostsCount = remember(recentBlocked) {
+        recentBlocked.map { it.domain.trim() }.filter { it.isNotBlank() }.distinct().size
     }
+    val blockedTotal = uiState?.privacyConfig?.totalTrackersBlocked ?: blockedOnPage
 
     var cosmeticFilterActive by remember { mutableStateOf(true) }
     var remoteFontsBlocked by remember { mutableStateOf(false) }
@@ -763,7 +1064,11 @@ private fun AuthenticUblockOriginDialogContent(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(32.dp, RoundedCornerShape(24.dp))
             .testTag("authentic_ublock_origin_popup"),
         shape = RoundedCornerShape(24.dp),
@@ -957,7 +1262,7 @@ private fun AuthenticUblockOriginDialogContent(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 2-Column Statistics Table (Exact layout from Screen 2)
+            // 2-Column Live Statistics Table
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -976,7 +1281,7 @@ private fun AuthenticUblockOriginDialogContent(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = if (isEnabled) "48 (82%)" else "0 (0%)",
+                        text = "$blockedOnPage",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFFF4F4F6),
@@ -990,13 +1295,13 @@ private fun AuthenticUblockOriginDialogContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Domains connected",
+                        text = "Trackers isolated",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFA1A1AA),
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "1 out of 10",
+                        text = "$blockedHostsCount domains",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFFF4F4F6),
@@ -1016,7 +1321,7 @@ private fun AuthenticUblockOriginDialogContent(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "1,500 (8%)",
+                        text = blockedTotal.toString(),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = Color(0xFFF4F4F6),
@@ -1159,7 +1464,7 @@ private fun AuthenticUblockOriginDialogContent(
                 }
             }
 
-            // Expanded Rules / Filter Logger Section (Screen 2)
+            // Expanded Live Filter Logger Section
             AnimatedVisibility(visible = showMoreSection) {
                 Column(
                     modifier = Modifier
@@ -1168,36 +1473,49 @@ private fun AuthenticUblockOriginDialogContent(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Mock logger entries matching Screen 2
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(width = 4.dp, height = 12.dp).background(Color(0xFFEF4444)))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("adblock-tester.com", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD4D4D8), fontSize = 11.sp)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(width = 4.dp, height = 12.dp).background(Color(0xFF10B981)))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("...cloudflareinsights.com", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                    if (recentBlocked.isEmpty()) {
+                        Text(
+                            text = "No blocked tracker requests on this page yet.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        recentBlocked.take(5).forEach { ev ->
+                            val label = ev.domain.ifBlank { ev.category }.take(42)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(modifier = Modifier.size(width = 4.dp, height = 12.dp).background(Color(0xFFEF4444)))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFD4D4D8),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Block visibility: ", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA1A1AA), fontSize = 11.sp)
+                        Text("Content Shield: ", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA1A1AA), fontSize = 11.sp)
                         Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(2.dp))
-                        Text("test passed", style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isEnabled) "active" else "paused", style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // Bottom Green Score Banner: "100 points out of 100 (11 services, 22 checks)" (Screen 2)
+            // Bottom Status Banner
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Color(0xFF15803D)
+                color = if (isEnabled) Color(0xFF15803D) else Color(0xFF3F3F46)
             ) {
                 Text(
-                    text = "100 points out of 100 (11 services, 22 checks)",
+                    text = if (isEnabled) "Ad & Tracker Blocking Active ($blockedOnPage blocked here)" else "Protection paused for this site",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -1234,7 +1552,11 @@ private fun AuthenticDarkReaderDialogContent(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp)),
         shape = RoundedCornerShape(24.dp),
         color = Color(0xFF1C1C22),
@@ -1326,21 +1648,32 @@ private fun AuthenticDarkReaderDialogContent(
 private fun AuthenticPrivacyBadgerDialogContent(
     activeDomain: String,
     isEnabled: Boolean,
+    uiState: ZenBrowserUiState?,
     onTogglePower: () -> Unit,
     onReloadTab: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
     onBackToMenu: () -> Unit
 ) {
-    var tracker1State by remember { mutableStateOf("block") }
-    var tracker2State by remember { mutableStateOf("block") }
-    var tracker3State by remember { mutableStateOf("cookie") }
+    val recentHosts = remember(uiState?.recentBlockedEvents) {
+        uiState?.recentBlockedEvents.orEmpty()
+            .mapNotNull { it.domain.trim().takeIf { d -> d.isNotBlank() } }
+            .distinct()
+            .take(4)
+    }
+    var trackerStates by remember(recentHosts) {
+        mutableStateOf(recentHosts.associateWith { "block" })
+    }
 
     Surface(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp))
             .testTag("privacy_badger_popup"),
         shape = RoundedCornerShape(24.dp),
@@ -1407,30 +1740,33 @@ private fun AuthenticPrivacyBadgerDialogContent(
 
             Text("Detected Trackers on Page", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = Color(0xFFD4D4D8))
 
-            // Trackers list
+            // Live Trackers list
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TrackerSliderRow(
-                    domain = "doubleclick.net",
-                    currentState = tracker1State,
-                    onStateChange = { tracker1State = it }
-                )
-                TrackerSliderRow(
-                    domain = "adservice.google.com",
-                    currentState = tracker2State,
-                    onStateChange = { tracker2State = it }
-                )
-                TrackerSliderRow(
-                    domain = "analytics.yahoo.com",
-                    currentState = tracker3State,
-                    onStateChange = { tracker3State = it }
-                )
+                if (recentHosts.isEmpty()) {
+                    Text(
+                        text = "No third-party trackers detected on this page.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 11.sp
+                    )
+                } else {
+                    recentHosts.forEach { host ->
+                        TrackerSliderRow(
+                            domain = host,
+                            currentState = trackerStates[host] ?: "block",
+                            onStateChange = { newState ->
+                                trackerStates = trackerStates.toMutableMap().apply { put(host, newState) }
+                            }
+                        )
+                    }
+                }
             }
 
             Text(
-                text = "3 potential trackers blocked on this site • 68 overall",
+                text = "${recentHosts.size} tracker domain(s) detected on this site · ${uiState?.privacyConfig?.totalTrackersBlocked ?: 0} blocked total",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFA1A1AA),
                 fontSize = 11.sp
@@ -1540,7 +1876,11 @@ private fun AuthenticSponsorBlockDialogContent(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp))
             .testTag("sponsorblock_popup"),
         shape = RoundedCornerShape(24.dp),
@@ -1627,7 +1967,12 @@ private fun AuthenticSponsorBlockDialogContent(
                     modifier = Modifier.padding(8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("42 segments skipped • 14.5 mins saved", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color(0xFF34D399))
+                    Text(
+                        text = if (isEnabled) "Active on ${activeDomain.ifBlank { "YouTube" }}" else "SponsorBlock paused",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF34D399)
+                    )
                 }
             }
 
@@ -1650,6 +1995,7 @@ private fun AuthenticSponsorBlockDialogContent(
 private fun AuthenticBitwardenDialogContent(
     activeDomain: String,
     isEnabled: Boolean,
+    uiState: ZenBrowserUiState?,
     onTogglePower: () -> Unit,
     onClose: () -> Unit,
     onBackToMenu: () -> Unit
@@ -1661,12 +2007,22 @@ private fun AuthenticBitwardenDialogContent(
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*+?"
         (1..passwordLength.toInt()).map { chars.random() }.joinToString("")
     }
+    val matchingPasswords = remember(uiState?.savedPasswords, activeDomain) {
+        val clean = activeDomain.lowercase().removePrefix("www.")
+        uiState?.savedPasswords.orEmpty().filter {
+            clean.isNotBlank() && it.domain.lowercase().contains(clean)
+        }
+    }
 
     Surface(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp))
             .testTag("bitwarden_popup"),
         shape = RoundedCornerShape(24.dp),
@@ -1704,24 +2060,32 @@ private fun AuthenticBitwardenDialogContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("user@example.com", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = Color(0xFFF4F4F6))
-                            Text("••••••••••••", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                        }
-                        Button(
-                            onClick = {
-                                onClose()
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("Autofill", fontSize = 11.sp)
+                    if (matchingPasswords.isEmpty()) {
+                        Text(
+                            text = "No saved logins for this domain yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    } else {
+                        matchingPasswords.take(3).forEach { entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.username.ifBlank { entry.domain }, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = Color(0xFFF4F4F6))
+                                    Text("••••••••••••", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                }
+                                Button(
+                                    onClick = { onClose() },
+                                    shape = RoundedCornerShape(6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB), contentColor = Color.White),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Autofill", fontSize = 11.sp)
+                                }
+                            }
                         }
                     }
                 }
@@ -1784,20 +2148,28 @@ private fun AuthenticBitwardenDialogContent(
 private fun AuthenticViolentmonkeyDialogContent(
     activeDomain: String,
     isEnabled: Boolean,
+    uiState: ZenBrowserUiState?,
     onTogglePower: () -> Unit,
     onReloadTab: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
     onBackToMenu: () -> Unit
 ) {
-    var script1Active by remember { mutableStateOf(true) }
-    var script2Active by remember { mutableStateOf(true) }
+    val installedUserscripts = remember(uiState?.firefoxExtensions) {
+        uiState?.firefoxExtensions.orEmpty().filter {
+            it.isInstalled && (it.category.equals("Userscripts", true) || it.id.startsWith("us_"))
+        }
+    }
 
     Surface(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp))
             .testTag("violentmonkey_popup"),
         shape = RoundedCornerShape(24.dp),
@@ -1844,31 +2216,43 @@ private fun AuthenticViolentmonkeyDialogContent(
                 }
             }
 
-            Text("Active Scripts for Current Tab", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA1A1AA))
+            Text("Installed Userscripts (${installedUserscripts.size})", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA1A1AA))
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF22323A), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Clean Links & Bypasses", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE4E4E7), fontSize = 11.sp)
-                        Switch(checked = script1Active, onCheckedChange = { script1Active = it }, modifier = Modifier.size(34.dp, 20.dp))
-                    }
-                }
-                Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF22323A), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("YouTube Cinema Framer", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE4E4E7), fontSize = 11.sp)
-                        Switch(checked = script2Active, onCheckedChange = { script2Active = it }, modifier = Modifier.size(34.dp, 20.dp))
+                if (installedUserscripts.isEmpty()) {
+                    Text(
+                        text = "No custom .user.js scripts installed yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 11.sp
+                    )
+                } else {
+                    installedUserscripts.take(4).forEach { scriptExt ->
+                        Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF22323A), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = scriptExt.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFE4E4E7),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (scriptExt.isEnabled) "Active" else "Off",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (scriptExt.isEnabled) Color(0xFF34D399) else Color(0xFF71717A),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1904,7 +2288,11 @@ private fun AuthenticReturnDislikeDialogContent(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp))
             .testTag("return_dislike_popup"),
         shape = RoundedCornerShape(24.dp),
@@ -1949,13 +2337,16 @@ private fun AuthenticReturnDislikeDialogContent(
 
             Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF2A1C20), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Active Rating Estimation", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA1A1AA))
-                    Text("14.8K Likes • 240 Dislikes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color(0xFFF4F4F6))
-                    Text("98.4% Like Ratio", style = MaterialTheme.typography.labelSmall, color = Color(0xFF34D399))
+                    Text("YouTube Dislike Injection", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA1A1AA))
+                    Text(
+                        text = if (isEnabled) "Active on ${activeDomain.ifBlank { "youtube.com" }}" else "Disabled",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFF4F4F6)
+                    )
+                    Text("Queries live public dislike counts on watch pages", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF))
                 }
             }
-
-            Text("API: connected to returnyoutubedislikeapi.com", style = MaterialTheme.typography.bodySmall, color = Color(0xFF9CA3AF), fontSize = 10.sp)
 
             OutlinedButton(
                 onClick = onReloadTab,
@@ -1999,7 +2390,11 @@ private fun AuthenticGeneralExtensionDialogContent(
         modifier = Modifier
             .widthIn(min = 300.dp, max = 380.dp)
             .fillMaxWidth(0.92f)
-            .clickable(enabled = false) {}
+            .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             .shadow(28.dp, RoundedCornerShape(24.dp))
             .testTag("general_extension_popup"),
         shape = RoundedCornerShape(24.dp),

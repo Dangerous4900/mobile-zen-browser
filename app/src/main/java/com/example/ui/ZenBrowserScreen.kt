@@ -13,6 +13,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
@@ -85,6 +88,8 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -119,11 +124,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -147,6 +155,7 @@ import com.example.ui.components.FirefoxExtensionsSheet
 import com.example.ui.components.LocalZenBackupLaunchers
 import com.example.ui.components.PasswordManagerSheet
 import com.example.ui.components.PrivacyShieldSheet
+import com.example.ui.components.SearchEngineIcon
 import com.example.ui.components.SearchEngineSettingsSheet
 import com.example.ui.components.ShadeGlassIcon
 import com.example.ui.components.SidebarCustomizationStudioSheet
@@ -179,6 +188,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlin.coroutines.resume
+
+internal fun isComposeOnlyTab(tab: TabEntity?): Boolean {
+    if (tab == null || tab.isUnloaded) return true
+    val u = tab.url
+    return u.isBlank() ||
+        u == "zen://home" ||
+        u.startsWith("zen://search") ||
+        u.startsWith("zen://offline") ||
+        u.startsWith("zen://404") ||
+        u.startsWith("zen://error")
+}
 
 private fun captureWindowBitmap(
     view: android.view.View,
@@ -240,6 +260,12 @@ private fun collectSurfaceViews(root: android.view.View, out: MutableList<androi
     }
 }
 
+private fun hasVisibleSurfaceView(root: android.view.View): Boolean {
+    val surfaces = ArrayList<android.view.SurfaceView>(2)
+    collectSurfaceViews(root, surfaces)
+    return surfaces.any { it.width > 24 && it.height > 24 && it.isShown && it.holder.surface.isValid }
+}
+
 private suspend fun copySurfaceViewOrNull(sv: android.view.SurfaceView): android.graphics.Bitmap? =
     kotlinx.coroutines.withTimeoutOrNull(1500L) {
         kotlinx.coroutines.suspendCancellableCoroutine<android.graphics.Bitmap?> { cont ->
@@ -269,7 +295,7 @@ private suspend fun captureWindowWithSurfacesOrNull(view: android.view.View): an
     val windowBmp = captureWindowBitmapOrNull(view) ?: return null
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return windowBmp
     val surfaces = ArrayList<android.view.SurfaceView>().also { collectSurfaceViews(view.rootView, it) }
-        .filter { it.width > 0 && it.height > 0 && it.isShown && it.holder.surface.isValid }
+        .filter { it.width > 24 && it.height > 24 && it.isShown && it.holder.surface.isValid }
     if (surfaces.isEmpty()) return windowBmp
 
     val result = android.graphics.Bitmap.createBitmap(windowBmp.width, windowBmp.height, android.graphics.Bitmap.Config.ARGB_8888)
@@ -536,6 +562,9 @@ fun ZenBrowserScreen(
             com.example.gecko.ZenGeckoManager.contextMenuSink = null
         }
     }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.components.LocalRecordDownloadOrigin provides viewModel::recordDownloadOriginScreenPos
+    ) {
     if (showTabOverview) {
         com.example.ui.components.ZenTabOverview(
             tabs = uiState.currentWorkspacePinnedTabs + uiState.currentWorkspaceOpenTabs,
@@ -844,6 +873,8 @@ fun ZenBrowserScreen(
                 activeExtensionPopup != null -> activeExtensionPopup = null
                 showExtensionsMenuPopup -> showExtensionsMenuPopup = false
                 state.activeSheet != ActiveModalSheet.NONE -> viewModel.closeSheet()
+                state.isBoxFullscreen -> viewModel.setBoxFullscreen(false)
+                state.isAiFullscreen -> viewModel.setAiFullscreen(false)
                 state.isCenterTopSearchPopupVisible -> viewModel.setCenterTopSearchPopupVisible(false)
                 state.isFindInPageVisible -> viewModel.toggleFindInPage(false)
                 state.isSidebarOpen && state.isSidebarBoxMode -> viewModel.setSidebarBoxMode(false)
@@ -908,6 +939,67 @@ fun ZenBrowserScreen(
 
         val localView = androidx.compose.ui.platform.LocalView.current
         val viewportGraphicsLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+        var viewportWindowOffset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+
+        val primaryTab = if (uiState.isInPictureInPictureMode) {
+            uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId } ?: uiState.activePrimaryTab
+        } else {
+            uiState.activePrimaryTab
+        }
+        val secondaryTab = uiState.activeSecondaryTab
+        val activeTabIds = remember(primaryTab?.id, secondaryTab?.id, uiState.isSplitViewEnabled) {
+            setOfNotNull(primaryTab?.id, if (uiState.isSplitViewEnabled) secondaryTab?.id else null)
+        }
+        val isComposeOnlyViewport = isComposeOnlyTab(primaryTab) &&
+            (!uiState.isSplitViewEnabled || isComposeOnlyTab(secondaryTab))
+        val currentTabSnapshotKey = "${primaryTab?.id.orEmpty()}|${primaryTab?.url.orEmpty()}|${uiState.isSplitViewEnabled}|${secondaryTab?.url.orEmpty()}"
+
+        val allCachedWebViews = com.example.ui.components.ZenWebViewManager.getAllWebViews()
+        val backgroundWebViews = remember(allCachedWebViews.keys.toSet(), activeTabIds) {
+            allCachedWebViews.filterKeys { !activeTabIds.contains(it) }
+        }
+        val openGeckoTabIds = com.example.gecko.ZenGeckoManager.getOpenSessionTabIds()
+        val backgroundGeckoTabIds = remember(openGeckoTabIds, activeTabIds) {
+            openGeckoTabIds.filter { !activeTabIds.contains(it) }
+        }
+
+        if (backgroundWebViews.isNotEmpty() || backgroundGeckoTabIds.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(1.dp)
+                    .graphicsLayer { alpha = 0.001f }
+            ) {
+                backgroundWebViews.forEach { (bgTabId, bgWebView) ->
+                    androidx.compose.runtime.key("bg_wv_$bgTabId") {
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory = {
+                                (bgWebView.parent as? android.view.ViewGroup)?.removeView(bgWebView)
+                                bgWebView
+                            },
+                            update = { _ -> },
+                            modifier = Modifier.size(1.dp)
+                        )
+                    }
+                }
+                backgroundGeckoTabIds.forEach { bgTabId ->
+                    androidx.compose.runtime.key("bg_gv_$bgTabId") {
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory = { ctx ->
+                                org.mozilla.geckoview.GeckoView(ctx).apply {
+                                    com.example.gecko.ZenGeckoManager.attachSessionToView(bgTabId, this)
+                                }
+                            },
+                            update = { gv ->
+                                if (!activeTabIds.contains(bgTabId)) {
+                                    com.example.gecko.ZenGeckoManager.attachSessionToView(bgTabId, gv)
+                                }
+                            },
+                            modifier = Modifier.size(1.dp)
+                        )
+                    }
+                }
+            }
+        }
 
         // Scale the backdrop blur dynamically with the Side Panel Blur Slider (0% = 0dp, 50% default = 18dp, 100% = 36dp)
         val targetBackdropBlur = (sidebarCfg.glassBlurIntensity * 36f).dp
@@ -919,97 +1011,96 @@ fun ZenBrowserScreen(
         val activeSidebarBlurRadius = if (sidebarCfg.glassBlurIntensity > 0.01f) targetBackdropBlur else 0.dp
 
         // Side panel backdrop. PixelCopy is used (not the Compose layer) so GeckoView's hardware surface is included.
-        //
-        // IMPORTANT: the window is only captured while the side panel is fully closed. Capturing while it is
-        // open (or sliding) copies the panel itself, which then shows up smeared behind the real panel and
-        // compounds on every recapture. The snapshot is frozen while the panel is open.
+        // Compose-only screens (zen://home, default homescreen, zen://search, zen://offline) on Android 12+ use
+        // live GPU RenderEffect over the active viewportGraphicsLayer so blur never stalls or turns blank.
         var backdropSnapshot by remember { mutableStateOf<com.example.ui.blur.ZenBackdropSnapshot?>(null) }
+        var backdropSnapshotTabKey by remember { mutableStateOf<String?>(null) }
         var softwareBlurredBackdrop by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
         val blurEnabled = sidebarCfg.glassBlurIntensity > 0.01f
+        val supportsGpuRenderEffect = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
         LaunchedEffect(
             blurEnabled,
             sidebarPinnedOpen,
             uiState.isSidebarOpen,
+            uiState.isBoxFullscreen,
+            uiState.isAiFullscreen,
             uiState.isInPictureInPictureMode,
-            uiState.focusedTab?.id,
-            uiState.focusedTab?.url,
+            currentTabSnapshotKey,
+            isComposeOnlyViewport,
             uiState.pageLoadingProgress,
             sidebarCfg.homeScreenStyle,
             sidebarCfg.startPageGradientId,
             sidebarCfg.startPageImageUri,
-            sidebarCfg.startPageBrightness
+            sidebarCfg.startPageBrightness,
+            sidebarCfg.zenCustomText
         ) {
-            if (sidebarPinnedOpen) {
-                // A pinned (tablet) panel is part of the layout, so any window capture would contain the panel
-                // itself. It uses the live page layer instead.
+            if (sidebarPinnedOpen || (isComposeOnlyViewport && supportsGpuRenderEffect)) {
                 backdropSnapshot = null
+                backdropSnapshotTabKey = null
                 return@LaunchedEffect
             }
-            if (!blurEnabled || uiState.isSidebarOpen || uiState.isInPictureInPictureMode) return@LaunchedEffect
-            // Wait for the panel's slide-out to finish (and for the page to settle) before copying the window.
-            // A newer state change cancels this wait, so only the last settled state is captured.
-            delay(if (uiState.pageLoadingProgress in 1..99) 900L else 600L)
+            if (!blurEnabled || uiState.isSidebarOpen || uiState.isBoxFullscreen || uiState.isAiFullscreen || uiState.isInPictureInPictureMode) return@LaunchedEffect
+            delay(
+                when {
+                    uiState.pageLoadingProgress in 1..99 -> 450L
+                    isComposeOnlyViewport -> 80L
+                    else -> 220L
+                }
+            )
             val full = captureWindowWithSurfacesOrNull(localView) ?: return@LaunchedEffect
             val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                com.example.ui.blur.ZenBackdropBlur.toSnapshot(full).also { if (full !== it.bitmap) full.recycle() }
-            }
-            backdropSnapshot = snapshot
-        }
-
-        // The panel is only drawn after a fresh capture of the CURRENT page, so the blur behind it is never
-        // the previous page / an old scroll position. The panel is not drawn yet during the capture, so it
-        // can't end up in the snapshot.
-        LaunchedEffect(uiState.isSidebarOpen) {
-            if (!uiState.isSidebarOpen) return@LaunchedEffect
-            if (blurEnabled && !sidebarPinnedOpen && !uiState.isInPictureInPictureMode) {
-                runCatching {
-                    val full = captureWindowWithSurfacesOrNull(localView)
-                    if (full != null) {
-                        val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            com.example.ui.blur.ZenBackdropBlur.toSnapshot(full).also { if (full !== it.bitmap) full.recycle() }
-                        }
-                        backdropSnapshot = snapshot
-                    }
+                com.example.ui.blur.ZenBackdropBlur.toValidSnapshotOrNull(full).also {
+                    if (it == null || full !== it.bitmap) full.recycle()
                 }
             }
+            if (snapshot != null) {
+                backdropSnapshot = snapshot
+                backdropSnapshotTabKey = currentTabSnapshotKey
+            }
         }
 
-        // Blur is computed off the main thread, and only this effect reruns when the slider moves
-        // (no new screen capture), so dragging the blur slider is smooth.
-        LaunchedEffect(backdropSnapshot, sidebarCfg.glassBlurIntensity) {
-            val snapshot = backdropSnapshot
-            if (snapshot == null || !blurEnabled) {
+        LaunchedEffect(backdropSnapshot, sidebarCfg.glassBlurIntensity, blurEnabled, isComposeOnlyViewport) {
+            if (!blurEnabled || (isComposeOnlyViewport && supportsGpuRenderEffect)) {
                 softwareBlurredBackdrop = null
                 return@LaunchedEffect
             }
-            val sigmaPx = sidebarCfg.glassBlurIntensity * 36f * density.density
+            val snapshot = backdropSnapshot ?: return@LaunchedEffect
+            val sigmaPx = (sidebarCfg.glassBlurIntensity * 36f * density.density).coerceAtLeast(1f)
             val blurred = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 com.example.ui.blur.ZenBackdropBlur.blur(snapshot, sigmaPx)
             }
             softwareBlurredBackdrop = blurred.asImageBitmap()
         }
 
-        // Real-time Continuous Blur loop (always enabled while blur > 0):
-        // continuously copy only the underlying GeckoView / video SurfaceView(s) (never capturing the open sidebar)
-        // so playing videos and live pages update blurred in real time behind the Side Panel.
         val latestBlurIntensity by androidx.compose.runtime.rememberUpdatedState(sidebarCfg.glassBlurIntensity)
         val latestBackdropSnapshot by androidx.compose.runtime.rememberUpdatedState(backdropSnapshot)
+        val latestBackdropTabKey by androidx.compose.runtime.rememberUpdatedState(backdropSnapshotTabKey)
+        val hasActiveDownloadPill = uiState.activeDownloadPill != null
         LaunchedEffect(
             blurEnabled,
             uiState.isSidebarOpen,
+            uiState.isBoxFullscreen,
+            uiState.isAiFullscreen,
+            hasActiveDownloadPill,
             sidebarPinnedOpen,
             uiState.isInPictureInPictureMode,
-            uiState.focusedTab?.id,
-            uiState.focusedTab?.url
+            currentTabSnapshotKey,
+            isComposeOnlyViewport
         ) {
             if (!blurEnabled || uiState.isInPictureInPictureMode) {
                 return@LaunchedEffect
             }
-            if (!uiState.isSidebarOpen && !sidebarPinnedOpen) {
+            if (isComposeOnlyViewport && supportsGpuRenderEffect && !hasVisibleSurfaceView(localView.rootView)) {
+                softwareBlurredBackdrop = null
                 return@LaunchedEffect
             }
-            delay(140L)
+            if (!uiState.isSidebarOpen && !sidebarPinnedOpen && !uiState.isBoxFullscreen && !uiState.isAiFullscreen && !hasActiveDownloadPill) {
+                return@LaunchedEffect
+            }
+            if (softwareBlurredBackdrop != null && !isComposeOnlyViewport) {
+                delay(80L)
+            }
             while (currentCoroutineContext().isActive) {
                 val sigmaPx = (latestBlurIntensity * 36f * density.density).coerceAtLeast(1f)
                 val liveSurfaceSnap = captureLiveSurfaceBackdropSnapshotOrNull(
@@ -1022,27 +1113,57 @@ fun ZenBrowserScreen(
                     }
                     liveSurfaceSnap.bitmap.recycle()
                     softwareBlurredBackdrop = blurred.asImageBitmap()
-                } else {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        // On Compose-only pages (e.g. zen://home), clearing softwareBlurredBackdrop lets
-                        // ZenSidebarPanel render live hardware RenderEffect blur over viewportGraphicsLayer at 60fps.
+                    delay(65L)
+                } else if (!hasVisibleSurfaceView(localView.rootView)) {
+                    if (isComposeOnlyViewport && supportsGpuRenderEffect) {
                         softwareBlurredBackdrop = null
+                        return@LaunchedEffect
+                    }
+                    val layerBmp = runCatching {
+                        viewportGraphicsLayer.toImageBitmap().asAndroidBitmap()
+                    }.getOrNull()
+                    val validSnap = if (layerBmp != null && layerBmp.width > 0 && layerBmp.height > 0) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            com.example.ui.blur.ZenBackdropBlur.toValidSnapshotOrNull(layerBmp).also {
+                                if (it == null || it.bitmap !== layerBmp) layerBmp.recycle()
+                            }
+                        }
                     } else {
-                        val layerBmp = runCatching {
-                            viewportGraphicsLayer.toImageBitmap().asAndroidBitmap()
-                        }.getOrNull()
-                        if (layerBmp != null && layerBmp.width > 0 && layerBmp.height > 0) {
+                        layerBmp?.recycle()
+                        null
+                    }
+                    if (validSnap != null) {
+                        val blurred = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            com.example.ui.blur.ZenBackdropBlur.blur(validSnap, sigmaPx).also {
+                                validSnap.bitmap.recycle()
+                            }
+                        }
+                        softwareBlurredBackdrop = blurred.asImageBitmap()
+                    } else if (softwareBlurredBackdrop == null || latestBackdropTabKey != currentTabSnapshotKey) {
+                        val fallbackSnap = latestBackdropSnapshot?.takeIf { latestBackdropTabKey == currentTabSnapshotKey }
+                        if (fallbackSnap != null) {
                             val blurred = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                val snap = com.example.ui.blur.ZenBackdropBlur.toSnapshot(layerBmp)
-                                com.example.ui.blur.ZenBackdropBlur.blur(snap, sigmaPx).also {
-                                    snap.bitmap.recycle()
-                                }
+                                com.example.ui.blur.ZenBackdropBlur.blur(fallbackSnap, sigmaPx)
+                            }
+                            softwareBlurredBackdrop = blurred.asImageBitmap()
+                        } else if (isComposeOnlyViewport && latestBackdropTabKey != currentTabSnapshotKey) {
+                            // Never leave a closed/unloaded website's blurred snapshot stuck behind the homescreen
+                            softwareBlurredBackdrop = null
+                        }
+                    }
+                    delay(110L)
+                } else {
+                    if (softwareBlurredBackdrop == null) {
+                        val fallbackSnap = latestBackdropSnapshot
+                        if (fallbackSnap != null) {
+                            val blurred = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                com.example.ui.blur.ZenBackdropBlur.blur(fallbackSnap, sigmaPx)
                             }
                             softwareBlurredBackdrop = blurred.asImageBitmap()
                         }
                     }
+                    delay(95L)
                 }
-                delay(55L)
             }
         }
 
@@ -1057,7 +1178,6 @@ fun ZenBrowserScreen(
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onSelectTab = viewModel::selectTab,
                     onCreateNewTab = viewModel::onNewTabButtonClicked,
-                    onNewTabWithSearchOption = viewModel::onNewTabWithSearchOption,
                     onNewTabSwipeGesture = viewModel::handleNewTabSwipeGesture,
                     onTabSwipeGesture = viewModel::performTabSwipeAction,
                     onUnloadTab = viewModel::unloadTab,
@@ -1113,6 +1233,7 @@ fun ZenBrowserScreen(
                     onClearAllHistory = viewModel::clearAllHistory,
                     onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
                     onToggleBoxMode = viewModel::toggleSidebarBoxMode,
+                    onToggleBoxFullscreen = viewModel::toggleBoxFullscreen,
                     onSelectBoxTab = viewModel::selectSidebarBoxTab,
                     onOpenInNewTab = { url -> viewModel.createNewTab(initialInput = url, switchToTab = true) },
                     onCreateNewTabInWorkspace = viewModel::createNewTabInWorkspace,
@@ -1132,6 +1253,7 @@ fun ZenBrowserScreen(
                     onToggleAiSidePanel = viewModel::toggleAiSidePanel,
                     onSelectAiProvider = viewModel::selectAiProvider,
                     onCloseAiSidePanel = { viewModel.setAiSidePanelOpen(false) },
+                    onToggleAiFullscreen = viewModel::toggleAiFullscreen,
                     onTranslatePage = viewModel::translateFocusedTab,
                     onOpenMediaInGlance = {
                         val mediaUrl = uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId }?.url
@@ -1155,6 +1277,8 @@ fun ZenBrowserScreen(
                         viewModel.setSiteInfoSheetVisible(true)
                     },
                     viewportGraphicsLayer = viewportGraphicsLayer,
+                    viewportWindowOffset = viewportWindowOffset,
+                    isPinnedSidebar = true,
                     softwareBlurredBackdrop = softwareBlurredBackdrop
                 )
             }
@@ -1163,11 +1287,21 @@ fun ZenBrowserScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .background(Color.Black)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            viewportWindowOffset = coords.localToWindow(androidx.compose.ui.geometry.Offset.Zero)
+                        }
+                    }
                     .drawWithContent {
                         viewportGraphicsLayer.record {
                             this@drawWithContent.drawContent()
                         }
-                        drawContent()
+                        if (isComposeOnlyViewport) {
+                            drawLayer(viewportGraphicsLayer)
+                        } else {
+                            drawContent()
+                        }
                     }
             ) {
                 // Top Toolbar (when configured to Top)
@@ -1256,71 +1390,33 @@ fun ZenBrowserScreen(
                 }
 
                 // Web Viewport Area
+                var viewportCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                ) {
-                    val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                    val primaryTab = if (uiState.isInPictureInPictureMode) {
-                        uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId } ?: uiState.activePrimaryTab
-                    } else {
-                        uiState.activePrimaryTab
-                    }
-                    val secondaryTab = uiState.activeSecondaryTab
-
-                    val activeTabIds = remember(primaryTab?.id, secondaryTab?.id, uiState.isSplitViewEnabled) {
-                        setOfNotNull(primaryTab?.id, if (uiState.isSplitViewEnabled) secondaryTab?.id else null)
-                    }
-                    val allCachedWebViews = com.example.ui.components.ZenWebViewManager.getAllWebViews()
-                    val backgroundWebViews = remember(allCachedWebViews.keys.toSet(), activeTabIds) {
-                        allCachedWebViews.filterKeys { !activeTabIds.contains(it) }
-                    }
-                    val openGeckoTabIds = com.example.gecko.ZenGeckoManager.getOpenSessionTabIds()
-                    val backgroundGeckoTabIds = remember(openGeckoTabIds, activeTabIds) {
-                        openGeckoTabIds.filter { !activeTabIds.contains(it) }
-                    }
-
-                    LaunchedEffect(primaryTab?.id) {
-                        viewModel.noteTabSwitch()
-                    }
-
-                    if (backgroundWebViews.isNotEmpty() || backgroundGeckoTabIds.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(1.dp)
-                                .graphicsLayer { alpha = 0.001f }
-                        ) {
-                            backgroundWebViews.forEach { (bgTabId, bgWebView) ->
-                                androidx.compose.runtime.key("bg_wv_$bgTabId") {
-                                    androidx.compose.ui.viewinterop.AndroidView(
-                                        factory = {
-                                            (bgWebView.parent as? android.view.ViewGroup)?.removeView(bgWebView)
-                                            bgWebView
-                                        },
-                                        update = { _ -> },
-                                        modifier = Modifier.size(1.dp)
-                                    )
-                                }
-                            }
-                            backgroundGeckoTabIds.forEach { bgTabId ->
-                                androidx.compose.runtime.key("bg_gv_$bgTabId") {
-                                    androidx.compose.ui.viewinterop.AndroidView(
-                                        factory = { ctx ->
-                                            org.mozilla.geckoview.GeckoView(ctx).apply {
-                                                com.example.gecko.ZenGeckoManager.attachSessionToView(bgTabId, this)
+                        .onGloballyPositioned { viewportCoords = it }
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull()
+                                    if (change != null && event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                                        val c = viewportCoords
+                                        if (c != null && c.isAttached) {
+                                            runCatching {
+                                                viewModel.recordDownloadOriginScreenPos(c.localToScreen(change.position))
                                             }
-                                        },
-                                        update = { gv ->
-                                            if (!activeTabIds.contains(bgTabId)) {
-                                                com.example.gecko.ZenGeckoManager.attachSessionToView(bgTabId, gv)
-                                            }
-                                        },
-                                        modifier = Modifier.size(1.dp)
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
+                ) {
+                    val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+                    LaunchedEffect(primaryTab?.id) {
+                        viewModel.noteTabSwitch()
                     }
 
                     if (primaryTab != null) {
@@ -1509,6 +1605,34 @@ fun ZenBrowserScreen(
                                 )
                             }
                         }
+                    } else {
+                        androidx.compose.runtime.DisposableEffect(Unit) {
+                            primaryWebController.webView = null
+                            primaryWebController.geckoSession = null
+                            primaryWebController.onGoBackFallback = null
+                            secondaryWebController.webView = null
+                            secondaryWebController.geckoSession = null
+                            secondaryWebController.onGoBackFallback = null
+                            viewModel.updateNavigationProgress(100, false, false)
+                            onDispose {}
+                        }
+                        com.example.ui.components.ZenHomeStartPage(
+                            uiState = uiState,
+                            isPrivateTab = uiState.activeWorkspace?.isPrivate == true,
+                            onNavigateUrl = viewModel::navigateFocusedTab,
+                            onAddHomeShortcut = viewModel::addHomeShortcut,
+                            onUpdateHomeShortcut = viewModel::updateHomeShortcut,
+                            onDeleteHomeShortcut = viewModel::deleteHomeShortcut,
+                            onUpdateCustomTextPosition = { x, y ->
+                                viewModel.updateStartPageAppearance(
+                                    zenCustomTextXFraction = x,
+                                    zenCustomTextYFraction = y
+                                )
+                            },
+                            onOpenStartPageCustomizer = { viewModel.openSheet(ActiveModalSheet.START_PAGE_CUSTOMIZER) },
+                            onOpenSidebar = if (uiState.isInPictureInPictureMode) ({}) else ({ viewModel.setSidebarOpen(true) }),
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
 
                     // Customizable Side Edge Bar (No Exit Compact floating button; just the adjustable bar unless hidden in Compact Mode)
@@ -1622,7 +1746,6 @@ fun ZenBrowserScreen(
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onSelectTab = viewModel::selectTab,
                     onCreateNewTab = viewModel::onNewTabButtonClicked,
-                    onNewTabWithSearchOption = viewModel::onNewTabWithSearchOption,
                     onNewTabSwipeGesture = viewModel::handleNewTabSwipeGesture,
                     onTabSwipeGesture = viewModel::performTabSwipeAction,
                     onUnloadTab = viewModel::unloadTab,
@@ -1678,6 +1801,7 @@ fun ZenBrowserScreen(
                     onClearAllHistory = viewModel::clearAllHistory,
                     onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
                     onToggleBoxMode = viewModel::toggleSidebarBoxMode,
+                    onToggleBoxFullscreen = viewModel::toggleBoxFullscreen,
                     onSelectBoxTab = viewModel::selectSidebarBoxTab,
                     onOpenInNewTab = { url -> viewModel.createNewTab(initialInput = url, switchToTab = true) },
                     onCreateNewTabInWorkspace = viewModel::createNewTabInWorkspace,
@@ -1697,6 +1821,7 @@ fun ZenBrowserScreen(
                     onToggleAiSidePanel = viewModel::toggleAiSidePanel,
                     onSelectAiProvider = viewModel::selectAiProvider,
                     onCloseAiSidePanel = { viewModel.setAiSidePanelOpen(false) },
+                    onToggleAiFullscreen = viewModel::toggleAiFullscreen,
                     onTranslatePage = viewModel::translateFocusedTab,
                     onOpenMediaInGlance = {
                         val mediaUrl = uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId }?.url
@@ -1720,6 +1845,8 @@ fun ZenBrowserScreen(
                         viewModel.setSiteInfoSheetVisible(true)
                     },
                     viewportGraphicsLayer = viewportGraphicsLayer,
+                    viewportWindowOffset = viewportWindowOffset,
+                    isPinnedSidebar = true,
                     softwareBlurredBackdrop = softwareBlurredBackdrop
                 )
             }
@@ -1768,7 +1895,6 @@ fun ZenBrowserScreen(
                     onSelectWorkspace = viewModel::selectWorkspace,
                     onSelectTab = viewModel::selectTab,
                     onCreateNewTab = viewModel::onNewTabButtonClicked,
-                    onNewTabWithSearchOption = viewModel::onNewTabWithSearchOption,
                     onNewTabSwipeGesture = viewModel::handleNewTabSwipeGesture,
                     onTabSwipeGesture = viewModel::performTabSwipeAction,
                     onUnloadTab = viewModel::unloadTab,
@@ -1824,6 +1950,7 @@ fun ZenBrowserScreen(
                     onClearAllHistory = viewModel::clearAllHistory,
                     onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
                     onToggleBoxMode = viewModel::toggleSidebarBoxMode,
+                    onToggleBoxFullscreen = viewModel::toggleBoxFullscreen,
                     onSelectBoxTab = viewModel::selectSidebarBoxTab,
                     onOpenInNewTab = { url -> viewModel.createNewTab(initialInput = url, switchToTab = true) },
                     onCreateNewTabInWorkspace = viewModel::createNewTabInWorkspace,
@@ -1843,6 +1970,7 @@ fun ZenBrowserScreen(
                     onToggleAiSidePanel = viewModel::toggleAiSidePanel,
                     onSelectAiProvider = viewModel::selectAiProvider,
                     onCloseAiSidePanel = { viewModel.setAiSidePanelOpen(false) },
+                    onToggleAiFullscreen = viewModel::toggleAiFullscreen,
                     onTranslatePage = viewModel::translateFocusedTab,
                     onOpenMediaInGlance = {
                         val mediaUrl = uiState.allTabs.firstOrNull { it.id == uiState.mediaPlaybackState.tabId }?.url
@@ -1866,6 +1994,8 @@ fun ZenBrowserScreen(
                         viewModel.setSiteInfoSheetVisible(true)
                     },
                     viewportGraphicsLayer = viewportGraphicsLayer,
+                    viewportWindowOffset = viewportWindowOffset,
+                    isPinnedSidebar = false,
                     softwareBlurredBackdrop = softwareBlurredBackdrop
                 )
             }
@@ -1882,7 +2012,12 @@ fun ZenBrowserScreen(
             val clipboardMgr = androidx.compose.ui.platform.LocalClipboardManager.current
             CenterTopSearchPopupOverlay(
                 isPrivate = uiState.isOneTimePrivateSearch || uiState.isCurrentContextPrivate,
+                isOneTimePrivateSearch = uiState.isOneTimePrivateSearch,
+                activeEngineId = uiState.activeSearchEngineId,
+                activeEngineLabel = uiState.activeSearchEngineLabel,
                 oneTimeEngineLabel = uiState.activeOneTimeSearchEngineLabel,
+                customSearchEngines = uiState.customSearchEngines,
+                onSelectSearchOption = viewModel::setOneTimeSearchOption,
                 suggestions = uiState.searchSuggestions,
                 onFetchSuggestions = viewModel::fetchSearchSuggestions,
                 onClearSuggestions = viewModel::clearSearchSuggestions,
@@ -1911,6 +2046,73 @@ fun ZenBrowserScreen(
                     viewModel.clearSearchSuggestions()
                     viewModel.setCenterTopSearchPopupVisible(false)
                 }
+            )
+        }
+
+        // Fullscreen Expanded Box View with same blur, Liquid Glass, opacity, and custom color effects
+        AnimatedVisibility(
+            visible = uiState.isBoxFullscreen && !uiState.isInPictureInPictureMode,
+            enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(initialScale = 0.94f),
+            exit = fadeOut(spring(stiffness = Spring.StiffnessMediumLow)) + scaleOut(targetScale = 0.94f),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.ZenBoxFullscreenOverlay(
+                uiState = uiState,
+                onCloseFullscreen = { viewModel.setBoxFullscreen(false) },
+                onExitBoxMode = {
+                    viewModel.setBoxFullscreen(false)
+                    viewModel.setSidebarBoxMode(false)
+                },
+                onSelectBoxTab = viewModel::selectSidebarBoxTab,
+                onOpenSheet = viewModel::openSheet,
+                onNavigateUrl = viewModel::navigateFocusedTab,
+                onOpenInNewTab = { url -> viewModel.createNewTab(initialInput = url, switchToTab = true) },
+                onSelectTab = viewModel::selectTab,
+                onCloseTab = viewModel::closeTab,
+                onSelectWorkspace = viewModel::selectWorkspace,
+                onCreateNewTabInWorkspace = viewModel::createNewTabInWorkspace,
+                onToggleBookmarkTab = viewModel::toggleBookmarkTab,
+                onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
+                onClearRecentHistory = viewModel::clearRecentHistory,
+                onClearAllHistory = viewModel::clearAllHistory,
+                onDeleteDownloadItem = viewModel::deleteDownloadItem,
+                onPauseDownload = viewModel::pauseDownload,
+                onResumeDownload = viewModel::resumeDownload,
+                onCancelDownload = viewModel::cancelDownload,
+                onClearAllDownloads = viewModel::clearAllDownloads,
+                onOpenOfflinePage = viewModel::openOfflinePage,
+                onDeleteOfflinePage = viewModel::deleteOfflinePage,
+                onClearAllOfflinePages = viewModel::clearAllOfflinePages,
+                onSaveCurrentPageOffline = {
+                    activeController.capturePageHtmlForOffline { html ->
+                        viewModel.saveCurrentPageForOffline(uiState.focusedTab?.id ?: "", html)
+                    }
+                },
+                viewportGraphicsLayer = viewportGraphicsLayer,
+                viewportWindowOffset = viewportWindowOffset,
+                softwareBlurredBackdrop = softwareBlurredBackdrop
+            )
+        }
+
+        // Fullscreen Expanded AI Side Panel View with same blur, Liquid Glass, opacity, and custom color effects
+        AnimatedVisibility(
+            visible = uiState.isAiFullscreen && !uiState.isInPictureInPictureMode,
+            enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(initialScale = 0.94f),
+            exit = fadeOut(spring(stiffness = Spring.StiffnessMediumLow)) + scaleOut(targetScale = 0.94f),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.ZenAiFullscreenOverlay(
+                uiState = uiState,
+                onCloseFullscreen = { viewModel.setAiFullscreen(false) },
+                onCloseAiPanel = {
+                    viewModel.setAiFullscreen(false)
+                    viewModel.setAiSidePanelOpen(false)
+                },
+                onSelectProvider = viewModel::selectAiProvider,
+                onOpenInNewTab = { url -> viewModel.createNewTab(initialInput = url, switchToTab = true) },
+                viewportGraphicsLayer = viewportGraphicsLayer,
+                viewportWindowOffset = viewportWindowOffset,
+                softwareBlurredBackdrop = softwareBlurredBackdrop
             )
         }
 
@@ -2287,6 +2489,7 @@ fun ZenBrowserScreen(
                     },
                     onUpdateEdgeBar = viewModel::updateEdgeBarSettings,
                     onToggleOption = viewModel::toggleSidebarOption,
+                    onUpdateEssentialGrid = viewModel::updateEssentialGridConfig,
                     onMoveSection = viewModel::moveSidebarSection,
                     onUpdateOpenLinksInGlanceAutomatically = viewModel::toggleOpenLinksInGlanceAutomatically,
                     onUpdateOpenInNewTab = viewModel::updateOpenInNewTab,
@@ -2328,6 +2531,8 @@ fun ZenBrowserScreen(
                     onUpdateReadingFont = viewModel::updateReadingFont,
                     onUpdateReadingFontSize = viewModel::updateReadingFontSize,
                     onDeleteSitePermission = viewModel::deleteSitePermission,
+                    onUpdateHomeScreenContent = viewModel::updateHomeScreenContent,
+                    onResetEverythingToDefaults = viewModel::resetEverythingToDefaults,
                     onResetDefaults = viewModel::resetSidebarDefaults
                 )
             }
@@ -2339,6 +2544,7 @@ fun ZenBrowserScreen(
                     onToggleSidebarNavControls = viewModel::updateShowSidebarNavControls,
                     onToggleHideEditPenIcon = viewModel::updateHideEditPenIcon,
                     onToggleSidebarOption = viewModel::toggleSidebarOption,
+                    onUpdateEssentialGrid = viewModel::updateEssentialGridConfig,
                     onMoveSection = viewModel::moveSidebarSection,
                     onToggleToolItem = { tool, _ -> viewModel.toggleSidebarToolItem(tool) },
                     onMoveToolItem = viewModel::moveSidebarToolItem,
@@ -2352,7 +2558,8 @@ fun ZenBrowserScreen(
                     uiState = uiState,
                     onDismiss = viewModel::closeSheet,
                     onAddEssentialSite = viewModel::addEssentialSite,
-                    onRemoveEssentialSite = viewModel::removeEssentialSite
+                    onRemoveEssentialSite = viewModel::removeEssentialSite,
+                    onUpdateEssentialGrid = viewModel::updateEssentialGridConfig
                 )
             }
 
@@ -2430,7 +2637,21 @@ fun ZenBrowserScreen(
                     onInstallFromUrl = { url ->
                         viewModel.installExtensionFromAmoPage(url, null)
                     },
-                    onImportFile = viewModel::importFirefoxXpiPackage
+                    onImportFile = viewModel::importFirefoxXpiPackage,
+                    onImportUnpackedFolder = { treeUri ->
+                        viewModel.importUnpackedExtensionDirectory(appContext, treeUri)
+                    },
+                    onOpenChromeStore = {
+                        viewModel.closeSheet()
+                        viewModel.createNewTab("https://chromewebstore.google.com/")
+                    },
+                    onOpenStoreUrl = { storeUrl ->
+                        viewModel.closeSheet()
+                        viewModel.createNewTab(storeUrl)
+                    },
+                    onInstallRecommended = { slug, name ->
+                        viewModel.installRecommendedExtension(slug, name)
+                    }
                 )
             }
 
@@ -2555,8 +2776,7 @@ fun ZenBrowserScreen(
                 onDismiss = { activeAdmRequest = null },
                 onStartDownload = { submission ->
                     activeAdmRequest = null
-                    com.example.downloads.ZenAdmManager.startDownload(submission, appContext)
-                    viewModel.showBanner("Downloading ${submission.fileName} to ${uiState.sidebarConfig.customDownloadLocationLabel}...")
+                    viewModel.startAdmDownload(submission, appContext)
                 }
             )
         }
@@ -2640,6 +2860,10 @@ fun ZenBrowserScreen(
                 onOpenExtensionSettings = {
                     activeExtensionPopup = null
                     viewModel.openSheet(ActiveModalSheet.FIREFOX_EXTENSIONS)
+                },
+                uiState = uiState,
+                onOpenUrlInTab = { targetUrl ->
+                    viewModel.createNewTab(targetUrl)
                 }
             )
         }
@@ -2719,7 +2943,16 @@ fun ZenBrowserScreen(
                 url = shareTargetUrl,
                 title = uiState.shareSheetTitle ?: "",
                 onDismiss = viewModel::closeShareSheet,
-                onShowBanner = viewModel::showBanner
+                onShowBanner = viewModel::showBanner,
+                onPdfSaved = { pdf ->
+                    viewModel.triggerDownloadAnimation(
+                        fileName = pdf.name,
+                        downloadedBytes = pdf.length(),
+                        totalBytes = pdf.length(),
+                        speedBytesPerSec = 0L,
+                        status = "completed"
+                    )
+                }
             )
         }
 
@@ -2735,6 +2968,19 @@ fun ZenBrowserScreen(
 
         ZenActiveWebPromptHost()
 
+        // Download Dot -> Transparent Frosted Top-Center Download Popup Bar
+        if (!uiState.isInPictureInPictureMode) {
+            com.example.ui.components.ZenDownloadPopupOverlay(
+                pillState = uiState.activeDownloadPill,
+                sidebarConfig = sidebarCfg,
+                viewportGraphicsLayer = viewportGraphicsLayer,
+                viewportWindowOffset = viewportWindowOffset,
+                softwareBlurredBackdrop = softwareBlurredBackdrop,
+                onOpenDetails = viewModel::openDownloadsInBox,
+                onDismiss = viewModel::dismissDownloadPill
+            )
+        }
+
         if (uiState.isAppLocked) {
             ZenBiometricLockScreen(
                 onTriggerUnlock = onTriggerBiometricUnlock,
@@ -2742,12 +2988,18 @@ fun ZenBrowserScreen(
             )
         }
     }
+    }
 }
 
 @Composable
 private fun CenterTopSearchPopupOverlay(
     isPrivate: Boolean,
+    isOneTimePrivateSearch: Boolean = false,
+    activeEngineId: String = com.example.data.SearchEngine.DUCKDUCKGO.id,
+    activeEngineLabel: String = com.example.data.SearchEngine.DUCKDUCKGO.label,
     oneTimeEngineLabel: String? = null,
+    customSearchEngines: List<com.example.data.CustomSearchEngineEntity> = emptyList(),
+    onSelectSearchOption: (searchEngineId: String?, isPrivateSearch: Boolean) -> Unit = { _, _ -> },
     suggestions: List<com.example.data.SearchSuggestionItem>,
     onFetchSuggestions: (String) -> Unit,
     onClearSuggestions: () -> Unit,
@@ -2758,6 +3010,7 @@ private fun CenterTopSearchPopupOverlay(
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var showEngineMenu by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -2791,7 +3044,10 @@ private fun CenterTopSearchPopupOverlay(
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Color(0xFF121216).copy(alpha = 0.96f),
-                border = BorderStroke(1.dp, Color(0xFF3F3F46)),
+                border = BorderStroke(
+                    1.dp,
+                    if (isPrivate) Color(0xFFC084FC).copy(alpha = 0.65f) else Color(0xFF3F3F46)
+                ),
                 shadowElevation = 14.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2806,9 +3062,144 @@ private fun CenterTopSearchPopupOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp),
+                        .padding(start = 8.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Search Engine Icon immediately to the LEFT of the Search icon; opens engine & private search options
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(width = 42.dp, height = 48.dp)
+                                .clip(CircleShape)
+                                .clickable { showEngineMenu = true }
+                                .semantics {
+                                    contentDescription = "Search engine $activeEngineLabel, tap to switch engine or private search"
+                                }
+                                .testTag("search_popup_engine_selector_button")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF1E1E24),
+                                border = BorderStroke(1.dp, Color(0xFF34343D)),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    val activeCustomTemplate = customSearchEngines
+                                        .find { it.id == activeEngineId }
+                                        ?.searchUrlTemplate
+                                    SearchEngineIcon(
+                                        engineId = activeEngineId,
+                                        engineLabel = activeEngineLabel,
+                                        customSearchUrlTemplate = activeCustomTemplate,
+                                        size = 24.dp
+                                    )
+                                }
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showEngineMenu,
+                            onDismissRequest = { showEngineMenu = false },
+                            containerColor = Color(0xFF141417),
+                            modifier = Modifier.testTag("search_popup_engine_options_menu")
+                        ) {
+                            Text(
+                                text = "Quick Search (One-Time)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFA1A1AA),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Private Search", color = Color(0xFFF4F4F6)) },
+                                leadingIcon = {
+                                    ShadeGlassIcon(tint = Color(0xFFC084FC), size = 18.dp)
+                                },
+                                trailingIcon = if (isPrivate) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Private Search Active",
+                                            tint = Color(0xFFC084FC),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    showEngineMenu = false
+                                    onSelectSearchOption(
+                                        oneTimeEngineLabel?.let { activeEngineId },
+                                        !isOneTimePrivateSearch
+                                    )
+                                },
+                                modifier = Modifier.testTag("search_popup_option_private_search")
+                            )
+                            HorizontalDivider(color = Color(0xFF27272A))
+                            com.example.data.SearchEngine.entries.forEach { engine ->
+                                val selected = activeEngineId.equals(engine.id, ignoreCase = true)
+                                DropdownMenuItem(
+                                    text = { Text(engine.label, color = Color(0xFFF4F4F6)) },
+                                    leadingIcon = {
+                                        SearchEngineIcon(
+                                            engineId = engine.id,
+                                            engineLabel = engine.label,
+                                            size = 22.dp
+                                        )
+                                    },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = Color(0xFF60A5FA),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        showEngineMenu = false
+                                        onSelectSearchOption(engine.id, isOneTimePrivateSearch)
+                                    },
+                                    modifier = Modifier.testTag("search_popup_option_engine_${engine.id}")
+                                )
+                            }
+                            if (customSearchEngines.isNotEmpty()) {
+                                HorizontalDivider(color = Color(0xFF27272A))
+                                customSearchEngines.forEach { customEngine ->
+                                    val selected = activeEngineId == customEngine.id
+                                    DropdownMenuItem(
+                                        text = { Text(customEngine.name, color = Color(0xFFF4F4F6)) },
+                                        leadingIcon = {
+                                            SearchEngineIcon(
+                                                engineId = customEngine.id,
+                                                engineLabel = customEngine.name,
+                                                customSearchUrlTemplate = customEngine.searchUrlTemplate,
+                                                size = 22.dp
+                                            )
+                                        },
+                                        trailingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = Color(0xFF34D399),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            showEngineMenu = false
+                                            onSelectSearchOption(customEngine.id, isOneTimePrivateSearch)
+                                        },
+                                        modifier = Modifier.testTag("search_popup_option_engine_${customEngine.id}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
                     if (isPrivate) {
                         ShadeGlassIcon(tint = Color(0xFFC084FC), size = 16.dp)
                     } else {
@@ -2819,12 +3210,12 @@ private fun CenterTopSearchPopupOverlay(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     if (oneTimeEngineLabel != null) {
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = Color(0xFF27272E),
-                            modifier = Modifier.padding(end = 8.dp)
+                            modifier = Modifier.padding(end = 6.dp)
                         ) {
                             Text(
                                 text = oneTimeEngineLabel,
@@ -3251,64 +3642,95 @@ private fun FirefoxToolbar(
                     }
                 }
 
-                // Render Pinned Extensions from SidebarConfig (Bare Browser pattern)
+                // Render Pinned Extensions from SidebarConfig with live GeckoView/unpacked icons & badges
+                val pinnedToolbarContext = LocalContext.current
+                val nativeActionStates by com.example.gecko.ZenGeckoManager.nativeActionStates.collectAsStateWithLifecycle()
                 val pinnedExts = uiState.sidebarConfig.pinnedExtensionIds.mapNotNull { id ->
                     uiState.firefoxExtensions.find { it.id == id && it.isInstalled }
                 }
 
                 pinnedExts.forEach { ext ->
-                    if (ext.id == "ff_ublock_origin") {
-                        val blockedCount = uiState.recentBlockedEvents.size
-                        IconButton(
-                            onClick = { onOpenExtensionPopup(ext) },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("toolbar_ublock_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                    val nativeUi = listOf(ext.amoSlug, ext.id, ext.name)
+                        .filter { it.isNotBlank() }
+                        .firstNotNullOfOrNull { key ->
+                            nativeActionStates[key] ?: com.example.gecko.ZenGeckoManager.getNativeActionUi(key)
+                        }
+                    val unpackedBmp = remember(ext.id, ext.amoSlug, ext.name) {
+                        if (nativeUi?.iconBitmap == null) {
+                            com.example.extensions.ZenUnpackedExtensionStore.loadIconBitmap(
+                                pinnedToolbarContext,
+                                ext.id,
+                                ext.amoSlug,
+                                ext.name
+                            )
+                        } else null
+                    }
+                    val iconBmp = nativeUi?.iconBitmap ?: unpackedBmp
+                    val badgeText = when {
+                        !ext.isEnabled -> null
+                        !nativeUi?.badgeText.isNullOrBlank() -> nativeUi?.badgeText
+                        ext.id == "ff_ublock_origin" && uiState.recentBlockedEvents.isNotEmpty() -> {
+                            val blockedCount = uiState.recentBlockedEvents.size
+                            if (blockedCount > 99) "99+" else blockedCount.toString()
+                        }
+                        else -> null
+                    }
+                    val badgeColor = nativeUi?.badgeBackgroundColor?.let { Color(it) } ?: Color(0xFF800000)
+
+                    IconButton(
+                        onClick = { onOpenExtensionPopup(ext) },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag(if (ext.id == "ff_ublock_origin") "toolbar_ublock_button" else "toolbar_pinned_ext_${ext.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (iconBmp != null) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = iconBmp.asImageBitmap(),
+                                    contentDescription = ext.name,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            } else {
                                 Icon(
-                                    imageVector = Icons.Default.Shield,
-                                    contentDescription = "uBlock Origin ($blockedCount blocked)",
-                                    tint = if (ext.isEnabled) Color(0xFF34D399) else Color(0xFF71717A),
+                                    imageVector = when {
+                                        ext.id == "ff_ublock_origin" -> Icons.Default.Shield
+                                        ext.id.contains("dark") -> Icons.Default.Settings
+                                        ext.id.contains("privacy") -> Icons.Default.Security
+                                        else -> Icons.Default.Extension
+                                    },
+                                    contentDescription = if (ext.id == "ff_ublock_origin") {
+                                        "uBlock Origin (${uiState.recentBlockedEvents.size} blocked)"
+                                    } else {
+                                        "${ext.name} Options"
+                                    },
+                                    tint = when {
+                                        !ext.isEnabled -> Color(0xFF71717A)
+                                        ext.id == "ff_ublock_origin" -> Color(0xFF34D399)
+                                        else -> Color(0xFF60A5FA)
+                                    },
                                     modifier = Modifier.size(18.dp)
                                 )
-                                if (ext.isEnabled && blockedCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = 5.dp, y = (-4).dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF800000))
-                                            .padding(horizontal = 3.dp, vertical = 0.5.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = if (blockedCount > 99) "99+" else blockedCount.toString(),
-                                            color = Color.White,
-                                            fontSize = 7.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                            }
+                            if (!badgeText.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 5.dp, y = (-4).dp)
+                                        .clip(CircleShape)
+                                        .background(badgeColor)
+                                        .padding(horizontal = 3.dp, vertical = 0.5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        color = Color.White,
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
-                        }
-                    } else {
-                        IconButton(
-                            onClick = { onOpenExtensionPopup(ext) },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("toolbar_pinned_ext_${ext.id}")
-                        ) {
-                            Icon(
-                                imageVector = when {
-                                    ext.id.contains("dark") -> Icons.Default.Settings
-                                    ext.id.contains("privacy") -> Icons.Default.Security
-                                    else -> Icons.Default.Extension
-                                },
-                                contentDescription = "${ext.name} Options",
-                                tint = if (ext.isEnabled) Color(0xFF60A5FA) else Color(0xFF71717A),
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }

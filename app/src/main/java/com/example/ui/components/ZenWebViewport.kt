@@ -859,19 +859,25 @@ fun ZenWebPaneView(
     modifier: Modifier = Modifier
 ) {
     if (tab.url.startsWith("zen://search")) {
+        var isFakeSearchLoading by remember(tab.id, tab.url) { mutableStateOf(false) }
+        var resetFakeSearchLoadSignal by remember(tab.id, tab.url) { mutableStateOf(0) }
         DisposableEffect(tab.id, isFocusedPane) {
             if (isFocusedPane) {
                 controller.webView = null
                 controller.geckoSession = null
                 controller.onGoBackFallback = {
-                    val prevUrl = onPopTabHistory(tab.id, tab.url)
-                    if (!prevUrl.isNullOrBlank() && prevUrl != tab.url) {
-                        onNavigateUrl(prevUrl)
+                    if (isFakeSearchLoading) {
+                        resetFakeSearchLoadSignal++
                     } else {
-                        onNavigateUrl("zen://home")
+                        val prevUrl = onPopTabHistory(tab.id, tab.url)
+                        if (!prevUrl.isNullOrBlank() && prevUrl != tab.url) {
+                            onNavigateUrl(prevUrl)
+                        } else {
+                            onNavigateUrl("zen://home")
+                        }
                     }
                 }
-                onProgressChanged(100, true, false)
+                onProgressChanged(if (isFakeSearchLoading) 35 else 100, true, false)
             }
             onDispose {
                 if (controller.webView == null) {
@@ -889,6 +895,13 @@ fun ZenWebPaneView(
             customSnippet = uiState.sidebarConfig.fakeSearchSnippet,
             onNavigateUrl = onNavigateUrl,
             onOpenInGlance = onOpenGlance,
+            onInfiniteLoadingChanged = { loading, _ ->
+                isFakeSearchLoading = loading
+                if (isFocusedPane) {
+                    onProgressChanged(if (loading) 35 else 100, true, false)
+                }
+            },
+            resetLoadingSignal = resetFakeSearchLoadSignal,
             modifier = modifier
         )
         return
@@ -960,6 +973,55 @@ fun ZenWebPaneView(
                 }
             }
         }
+        return
+    }
+
+    if (tab.url.startsWith("zen://404") || tab.url.startsWith("zen://error")) {
+        DisposableEffect(tab.id, isFocusedPane) {
+            if (isFocusedPane) {
+                controller.webView = null
+                controller.geckoSession = null
+                controller.onGoBackFallback = {
+                    val prevUrl = onPopTabHistory(tab.id, tab.url)
+                    if (!prevUrl.isNullOrBlank() && prevUrl != tab.url) {
+                        onNavigateUrl(prevUrl)
+                    } else {
+                        onNavigateUrl("zen://home")
+                    }
+                }
+                onProgressChanged(100, true, false)
+            }
+            onDispose {
+                if (controller.webView == null) {
+                    controller.onGoBackFallback = null
+                }
+            }
+        }
+        ZenPixelErrorPage(
+            failedUrl = tab.url,
+            errorCodeLabel = "ERR_404 // NO_INTERNET",
+            errorTitle = "NO INTERNET CONNECTION",
+            errorSummary = "SIGNAL FLATLINED IN DEEP STATIC. CHECK YOUR CONNECTION OR TAP THE SKULL TO PLAY.",
+            canGoBack = true,
+            onRetry = {
+                val prevUrl = onPopTabHistory(tab.id, tab.url)
+                if (!prevUrl.isNullOrBlank() && prevUrl != tab.url) {
+                    onNavigateUrl(prevUrl)
+                } else {
+                    onNavigateUrl("zen://home")
+                }
+            },
+            onGoBack = {
+                val prevUrl = onPopTabHistory(tab.id, tab.url)
+                if (!prevUrl.isNullOrBlank() && prevUrl != tab.url) {
+                    onNavigateUrl(prevUrl)
+                } else {
+                    onNavigateUrl("zen://home")
+                }
+            },
+            onGoHome = { onNavigateUrl("zen://home") },
+            modifier = modifier
+        )
         return
     }
 
@@ -1832,6 +1894,7 @@ fun ZenWebPaneView(
                 },
                 onSecurityChanged = { snapshot -> onSecurityChanged(tab.id, snapshot) },
                 onArticleTextForTts = onArticleTextForTts,
+                onGoHome = { onNavigateUrl("zen://home") },
                 modifier = Modifier.fillMaxSize()
             )
             if (false) {
@@ -3204,11 +3267,13 @@ fun ZenHomeStartPage(
                                         modifier = Modifier.size(48.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = shortcut.title.firstOrNull()?.uppercaseChar()?.toString() ?: "Z",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = Color(0xFFE4E4E7),
-                                                fontWeight = FontWeight.SemiBold
+                                            ZenTabFaviconIcon(
+                                                url = shortcut.url,
+                                                contentDescription = shortcut.title,
+                                                isPrivate = false,
+                                                size = 26.dp,
+                                                tint = Color(0xFFE4E4E7),
+                                                shape = RoundedCornerShape(6.dp)
                                             )
                                         }
                                     }

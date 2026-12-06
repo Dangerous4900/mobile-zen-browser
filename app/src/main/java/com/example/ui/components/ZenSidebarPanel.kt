@@ -14,9 +14,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,13 +38,16 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -253,7 +258,6 @@ fun ZenSidebarPanel(
     onSelectWorkspace: (String) -> Unit,
     onSelectTab: (String) -> Unit,
     onCreateNewTab: () -> Unit,
-    onNewTabWithSearchOption: (searchEngineId: String?, isPrivateSearch: Boolean) -> Unit = { _, _ -> },
     onNewTabSwipeGesture: (isLeftSwipe: Boolean) -> Unit,
     onTabSwipeGesture: (tab: TabEntity, isRightSwipe: Boolean) -> Unit,
     onUnloadTab: (TabEntity) -> Unit,
@@ -296,6 +300,7 @@ fun ZenSidebarPanel(
     onClearAllHistory: () -> Unit = {},
     onDeleteHistoryEntry: (String) -> Unit = {},
     onToggleBoxMode: () -> Unit = {},
+    onToggleBoxFullscreen: () -> Unit = {},
     onSelectBoxTab: (SidebarBoxTab) -> Unit = {},
     onOpenInNewTab: (String) -> Unit = onNavigateUrl,
     onCreateNewTabInWorkspace: (String) -> Unit = {},
@@ -311,6 +316,7 @@ fun ZenSidebarPanel(
     onToggleAiSidePanel: () -> Unit = {},
     onSelectAiProvider: (String) -> Unit = {},
     onCloseAiSidePanel: () -> Unit = {},
+    onToggleAiFullscreen: () -> Unit = {},
     onTranslatePage: () -> Unit = {},
     onOpenMediaInGlance: () -> Unit = {},
     onSetTabFolder: (TabEntity, String) -> Unit = { _, _ -> },
@@ -318,6 +324,8 @@ fun ZenSidebarPanel(
     onOpenQrScanner: () -> Unit = {},
     onOpenSiteInfo: () -> Unit = {},
     viewportGraphicsLayer: androidx.compose.ui.graphics.layer.GraphicsLayer? = null,
+    viewportWindowOffset: Offset = Offset.Zero,
+    isPinnedSidebar: Boolean = false,
     backdropImageBitmap: ImageBitmap? = null,
     softwareBlurredBackdrop: ImageBitmap? = null,
     modifier: Modifier = Modifier
@@ -508,7 +516,7 @@ fun ZenSidebarPanel(
             // Because this layer lives inside ZenSidebarPanel's own Surface, it never desyncs or flickers off/on
             // during slide animations, tab switches, or WebView recompositions.
             if (blurFraction > 0.01f) {
-                val blurPx = with(density) { (blurFraction * 36f).dp.toPx() }.coerceAtLeast(1f)
+                val blurPx = with(baseDensity) { (blurFraction * 36f).dp.toPx() }.coerceAtLeast(1f)
                 // Panel position in WINDOW coordinates, which is what the captured bitmap is relative to.
                 var panelWindowOffset by remember { mutableStateOf(Offset.Zero) }
                 val windowView = androidx.compose.ui.platform.LocalView.current.rootView
@@ -516,17 +524,24 @@ fun ZenSidebarPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clipToBounds()
                         .onGloballyPositioned { coords ->
-                            panelWindowOffset = coords.localToWindow(Offset.Zero)
+                            if (coords.isAttached) {
+                                panelWindowOffset = coords.localToWindow(Offset.Zero)
+                            }
                         }
+                        .clipToBounds()
                         .graphicsLayer {
-                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && softwareBlurredBackdrop == null) {
-                                renderEffect = android.graphics.RenderEffect.createBlurEffect(
+                            clip = true
+                            renderEffect = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                                softwareBlurredBackdrop == null
+                            ) {
+                                android.graphics.RenderEffect.createBlurEffect(
                                     blurPx,
                                     blurPx,
                                     android.graphics.Shader.TileMode.CLAMP
                                 ).asComposeRenderEffect()
+                            } else {
+                                null
                             }
                         }
                         .drawWithContent {
@@ -543,7 +558,9 @@ fun ZenSidebarPanel(
                                     )
                                 }
                             } else if (viewportGraphicsLayer != null) {
-                                translate(left = -panelWindowOffset.x, top = -panelWindowOffset.y) {
+                                val dx = if (isPinnedSidebar) 0f else (viewportWindowOffset.x - panelWindowOffset.x)
+                                val dy = viewportWindowOffset.y - panelWindowOffset.y
+                                translate(left = dx, top = dy) {
                                     drawLayer(viewportGraphicsLayer)
                                 }
                             }
@@ -593,6 +610,21 @@ fun ZenSidebarPanel(
                     onDismissRequest = { showEmptyAreaEditMenu = false },
                     containerColor = Color(0xFF141417)
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Extensions") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Extension,
+                                contentDescription = "Extensions",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            showEmptyAreaEditMenu = false
+                            onOpenExtensions()
+                        },
+                        modifier = Modifier.testTag("sidebar_extensions_menu_item")
+                    )
                     DropdownMenuItem(
                         text = { Text("Tabs overview") },
                         leadingIcon = {
@@ -788,27 +820,33 @@ fun ZenSidebarPanel(
                         onDeleteOfflinePage = onDeleteOfflinePage,
                         onClearAllOfflinePages = onClearAllOfflinePages,
                         onSaveCurrentPageOffline = onSaveCurrentPageOffline,
+                        isFullscreenExpanded = false,
+                        onToggleExpandFullscreen = onToggleBoxFullscreen,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                if (isAiPanelActive) {
+                if (isAiPanelActive && !uiState.isAiFullscreen) {
                     ZenAiSidePanelContent(
                         activeProviderId = uiState.activeAiProviderId,
                         isLiquidGlass = isLiquidGlass,
                         onSelectProvider = onSelectAiProvider,
                         onOpenInNewTab = onOpenInNewTab,
                         onClose = onCloseAiSidePanel,
+                        isFullscreenExpanded = false,
+                        onToggleExpandFullscreen = onToggleAiFullscreen,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
                             .padding(bottom = 8.dp)
                     )
+                } else if (isAiPanelActive && uiState.isAiFullscreen) {
+                    Spacer(modifier = Modifier.weight(1f))
                 } else {
-                // Backward & Forward Navigation Controls Row on the Side Panel (hidden in Minimal Side Panel mode)
-                if (!sidebarCfg.minimalSidePanel &&
-                    sidebarCfg.showSidebarNavControls &&
-                    enabledTools.contains(SidebarToolItem.NAV_CONTROLS)
-                ) {
+                // Backward & Forward Navigation Controls Row + Extensions button on the Side Panel (hidden in Minimal Side Panel mode)
+                val showNavTools = sidebarCfg.showSidebarNavControls && enabledTools.contains(SidebarToolItem.NAV_CONTROLS)
+                val showTopExtensionsTool = sidebarCfg.enabledTopToolbarTools.contains(TopToolbarToolItem.EXTENSIONS)
+                val showTopEditTool = !sidebarCfg.hideEditPenIcon || sidebarCfg.enabledTopToolbarTools.contains(TopToolbarToolItem.EDIT_LAYOUT)
+                if (!sidebarCfg.minimalSidePanel && (showNavTools || showTopExtensionsTool)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -816,237 +854,245 @@ fun ZenSidebarPanel(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            sidebarCfg.enabledTopToolbarTools
-                                .filter { it != TopToolbarToolItem.EXTENSIONS && it != TopToolbarToolItem.EDIT_LAYOUT }
-                                .forEach { tool ->
-                                when (tool) {
-                                    TopToolbarToolItem.BACK -> {
-                                        var showBackHistoryMenu by remember { mutableStateOf(false) }
-                                        var backHistoryItems by remember { mutableStateOf<List<com.example.data.HistoryNavEntry>>(emptyList()) }
+                        if (showNavTools) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                sidebarCfg.enabledTopToolbarTools
+                                    .filter { it != TopToolbarToolItem.EXTENSIONS && it != TopToolbarToolItem.EDIT_LAYOUT }
+                                    .forEach { tool ->
+                                    when (tool) {
+                                        TopToolbarToolItem.BACK -> {
+                                            var showBackHistoryMenu by remember { mutableStateOf(false) }
+                                            var backHistoryItems by remember { mutableStateOf<List<com.example.data.HistoryNavEntry>>(emptyList()) }
 
-                                        Box {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(32.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .combinedClickable(
-                                                        enabled = canGoBack,
-                                                        onClick = onGoBack,
-                                                        onLongClick = {
-                                                            val items = onGetBackHistory()
-                                                            if (items.isNotEmpty()) {
-                                                                backHistoryItems = items
-                                                                showBackHistoryMenu = true
+                                            Box {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .combinedClickable(
+                                                            enabled = canGoBack,
+                                                            onClick = onGoBack,
+                                                            onLongClick = {
+                                                                val items = onGetBackHistory()
+                                                                if (items.isNotEmpty()) {
+                                                                    backHistoryItems = items
+                                                                    showBackHistoryMenu = true
+                                                                }
                                                             }
-                                                        }
+                                                        )
+                                                        .testTag("sidebar_nav_back_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                        contentDescription = "Back (Hold for previous pages)",
+                                                        tint = if (canGoBack) Color(0xFFF4F4F6) else Color(0xFF52525B),
+                                                        modifier = Modifier.size(17.dp)
                                                     )
-                                                    .testTag("sidebar_nav_back_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Back (Hold for previous pages)",
-                                                    tint = if (canGoBack) Color(0xFFF4F4F6) else Color(0xFF52525B),
-                                                    modifier = Modifier.size(17.dp)
-                                                )
-                                            }
+                                                }
 
-                                            DropdownMenu(
-                                                expanded = showBackHistoryMenu,
-                                                onDismissRequest = { showBackHistoryMenu = false },
-                                                modifier = Modifier
-                                                    .background(Color(0xFF18181B))
-                                                    .testTag("back_history_dropdown_menu")
-                                            ) {
-                                                Text(
-                                                    text = "Previous Pages",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFFA1A1AA),
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                                )
-                                                HorizontalDivider(color = Color(0xFF27272A))
-                                                backHistoryItems.forEach { entry ->
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Column(modifier = Modifier.padding(vertical = 2.dp)) {
-                                                                Text(
-                                                                    text = entry.title,
-                                                                    style = MaterialTheme.typography.bodyMedium,
-                                                                    color = Color(0xFFF4F4F6),
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                                if (entry.url.isNotBlank()) {
+                                                DropdownMenu(
+                                                    expanded = showBackHistoryMenu,
+                                                    onDismissRequest = { showBackHistoryMenu = false },
+                                                    modifier = Modifier
+                                                        .background(Color(0xFF18181B))
+                                                        .testTag("back_history_dropdown_menu")
+                                                ) {
+                                                    Text(
+                                                        text = "Previous Pages",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color(0xFFA1A1AA),
+                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                                    )
+                                                    HorizontalDivider(color = Color(0xFF27272A))
+                                                    backHistoryItems.forEach { entry ->
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Column(modifier = Modifier.padding(vertical = 2.dp)) {
                                                                     Text(
-                                                                        text = entry.url,
-                                                                        style = MaterialTheme.typography.bodySmall,
-                                                                        color = Color(0xFF71717A),
+                                                                        text = entry.title,
+                                                                        style = MaterialTheme.typography.bodyMedium,
+                                                                        color = Color(0xFFF4F4F6),
                                                                         maxLines = 1,
                                                                         overflow = TextOverflow.Ellipsis
                                                                     )
+                                                                    if (entry.url.isNotBlank()) {
+                                                                        Text(
+                                                                            text = entry.url,
+                                                                            style = MaterialTheme.typography.bodySmall,
+                                                                            color = Color(0xFF71717A),
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                    }
                                                                 }
-                                                            }
-                                                        },
-                                                        onClick = {
-                                                            showBackHistoryMenu = false
-                                                            onNavigateHistoryOffset(-entry.stepsBack)
-                                                        },
-                                                        modifier = Modifier.testTag("back_history_entry_${entry.stepsBack}")
-                                                    )
+                                                            },
+                                                            onClick = {
+                                                                showBackHistoryMenu = false
+                                                                onNavigateHistoryOffset(-entry.stepsBack)
+                                                            },
+                                                            modifier = Modifier.testTag("back_history_entry_${entry.stepsBack}")
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    TopToolbarToolItem.FORWARD -> {
-                                        IconButton(
-                                            onClick = onGoForward,
-                                            enabled = canGoForward,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_forward_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                                contentDescription = "Forward",
-                                                tint = if (canGoForward) Color(0xFFF4F4F6) else Color(0xFF52525B),
-                                                modifier = Modifier.size(17.dp)
-                                            )
+                                        TopToolbarToolItem.FORWARD -> {
+                                            IconButton(
+                                                onClick = onGoForward,
+                                                enabled = canGoForward,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_forward_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                                    contentDescription = "Forward",
+                                                    tint = if (canGoForward) Color(0xFFF4F4F6) else Color(0xFF52525B),
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.RELOAD -> {
-                                        IconButton(
-                                            onClick = onReload,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_reload_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = "Reload",
-                                                tint = Color(0xFFD4D4D8),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.RELOAD -> {
+                                            IconButton(
+                                                onClick = onReload,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_reload_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = "Reload",
+                                                    tint = Color(0xFFD4D4D8),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.HOME -> {
-                                        IconButton(
-                                            onClick = onGoHome,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_home_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Home,
-                                                contentDescription = "Home Page",
-                                                tint = Color(0xFFD4D4D8),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.HOME -> {
+                                            IconButton(
+                                                onClick = onGoHome,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_home_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Home,
+                                                    contentDescription = "Home Page",
+                                                    tint = Color(0xFFD4D4D8),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.AT_A_GLANCE -> {
-                                        IconButton(
-                                            onClick = onOpenGlance,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_glance_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Visibility,
-                                                contentDescription = "At a Glance",
-                                                tint = Color(0xFF8AB4F8),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.AT_A_GLANCE -> {
+                                            IconButton(
+                                                onClick = onOpenGlance,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_glance_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Visibility,
+                                                    contentDescription = "At a Glance",
+                                                    tint = Color(0xFF8AB4F8),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.TRANSLATE -> {
-                                        IconButton(
-                                            onClick = onTranslatePage,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_translate_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Translate,
-                                                contentDescription = "Translate",
-                                                tint = Color(0xFF34D399),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.TRANSLATE -> {
+                                            IconButton(
+                                                onClick = onTranslatePage,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_translate_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Translate,
+                                                    contentDescription = "Translate",
+                                                    tint = Color(0xFF34D399),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.READER_MODE -> {
-                                        IconButton(
-                                            onClick = onToggleReaderMode,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_reader_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.MenuBook,
-                                                contentDescription = "Reader Mode",
-                                                tint = if (uiState.isReaderModeEnabled) Color(0xFF8AB4F8) else Color(0xFFD4D4D8),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.READER_MODE -> {
+                                            IconButton(
+                                                onClick = onToggleReaderMode,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_reader_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.MenuBook,
+                                                    contentDescription = "Reader Mode",
+                                                    tint = if (uiState.isReaderModeEnabled) Color(0xFF8AB4F8) else Color(0xFFD4D4D8),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.PRIVACY_SHIELD -> {
-                                        IconButton(
-                                            onClick = { onOpenSheet(ActiveModalSheet.PRIVACY_SHIELD) },
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_shield_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Shield,
-                                                contentDescription = "Privacy Shield",
-                                                tint = Color(0xFFD4D4D8),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.PRIVACY_SHIELD -> {
+                                            IconButton(
+                                                onClick = { onOpenSheet(ActiveModalSheet.PRIVACY_SHIELD) },
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_shield_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Shield,
+                                                    contentDescription = "Privacy Shield",
+                                                    tint = Color(0xFFD4D4D8),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
-                                    }
-                                    TopToolbarToolItem.DESKTOP_MODE -> {
-                                        IconButton(
-                                            onClick = onToggleDesktopMode,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("sidebar_nav_desktop_mode_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DesktopWindows,
-                                                contentDescription = "Desktop Site",
-                                                tint = if (uiState.isFocusedTabDesktopMode) Color(0xFF60A5FA) else Color(0xFFD4D4D8),
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                        TopToolbarToolItem.DESKTOP_MODE -> {
+                                            IconButton(
+                                                onClick = onToggleDesktopMode,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("sidebar_nav_desktop_mode_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DesktopWindows,
+                                                    contentDescription = "Desktop Site",
+                                                    tint = if (uiState.isFocusedTabDesktopMode) Color(0xFF60A5FA) else Color(0xFFD4D4D8),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
+                                        else -> {}
                                     }
-                                    else -> {}
                                 }
                             }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            if (sidebarCfg.enabledTopToolbarTools.contains(TopToolbarToolItem.EXTENSIONS)) {
+                            if (showTopExtensionsTool) {
                                 IconButton(
                                     onClick = onOpenExtensions,
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(34.dp)
                                         .testTag("sidebar_nav_extensions_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Extension,
                                         contentDescription = "Extensions",
                                         tint = Color(0xFFD4D4D8),
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
-                            if (!sidebarCfg.hideEditPenIcon || sidebarCfg.enabledTopToolbarTools.contains(TopToolbarToolItem.EDIT_LAYOUT)) {
+                            if (showNavTools && showTopEditTool) {
                                 IconButton(
                                     onClick = { onOpenSheet(ActiveModalSheet.SIDEBAR_LAYOUT_EDITOR) },
                                     modifier = Modifier
@@ -1270,6 +1316,8 @@ fun ZenSidebarPanel(
                                         EssentialTabsGridSection(
                                             essentialTabs = uiState.essentialTabs,
                                             activeTabId = uiState.focusedTab?.id,
+                                            columnsPerRow = sidebarCfg.essentialColumnsCount,
+                                            maxVisibleRows = sidebarCfg.essentialMaxVisibleRows,
                                             isLiquidGlass = isLiquidGlass,
                                             workspaces = uiState.workspaces,
                                             onSelectTab = onSelectTab,
@@ -1385,9 +1433,7 @@ fun ZenSidebarPanel(
                                             openTabsCount = uiState.currentWorkspaceOpenTabs.size,
                                             showClearButton = enabledTools.contains(SidebarToolItem.CLEAR_TABS),
                                             isLiquidGlass = isLiquidGlass,
-                                            customSearchEngines = uiState.customSearchEngines,
                                             onCreateNewTab = onCreateNewTab,
-                                            onNewTabWithSearchOption = onNewTabWithSearchOption,
                                             onSwipeLeft = { onNewTabSwipeGesture(true) },
                                             onSwipeRight = { onNewTabSwipeGesture(false) },
                                             onClearUnpinnedTabs = onClearUnpinnedTabs
@@ -1741,11 +1787,13 @@ private fun SidebarSectionDivider(label: String) {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EssentialTabsGridSection(
     essentialTabs: List<TabEntity>,
     activeTabId: String?,
+    columnsPerRow: Int,
+    maxVisibleRows: Int,
     isLiquidGlass: Boolean,
     workspaces: List<WorkspaceEntity>,
     onSelectTab: (String) -> Unit,
@@ -1759,133 +1807,187 @@ private fun EssentialTabsGridSection(
     onMoveTabToWorkspace: (TabEntity, String) -> Unit,
     onSaveTabOffline: (TabEntity) -> Unit = {}
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (essentialTabs.isNotEmpty()) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                maxItemsInEachRow = 4
-            ) {
-                essentialTabs.forEach { tab ->
-                    var showContextMenu by remember { mutableStateOf(false) }
-                    val isSelected = tab.id == activeTabId
-                    val monogram = tab.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Z"
+    if (essentialTabs.isEmpty()) return
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = when {
-                                isSelected && isLiquidGlass -> Color.White.copy(alpha = 0.22f)
-                                isSelected -> Color(0xFF27272B)
-                                isLiquidGlass -> Color.White.copy(alpha = 0.08f)
-                                else -> Color(0xFF141417)
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = when {
-                                    isSelected && isLiquidGlass -> Color.White.copy(alpha = 0.55f)
-                                    isSelected -> Color(0xFF52525B)
-                                    isLiquidGlass -> Color.White.copy(alpha = 0.22f)
-                                    else -> Color(0xFF222226)
-                                }
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .combinedClickable(
-                                    onClick = { onSelectTab(tab.id) },
-                                    onLongClick = { showContextMenu = true }
-                                )
-                                .alpha(if (tab.isUnloaded) 0.5f else 1f)
-                                .testTag("essential_tab_${tab.id}")
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (tab.isPrivate) {
-                                    ShadeGlassIcon(tint = Color(0xFFF4F4F6), size = 15.dp)
-                                } else if (tab.url == "zen://home") {
-                                    Icon(
-                                        imageVector = Icons.Default.Language,
-                                        contentDescription = tab.title,
-                                        tint = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFD4D4D8),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = monogram,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFD4D4D8),
-                                        fontWeight = FontWeight.SemiBold
+    val safeColumns = columnsPerRow.coerceIn(2, 6)
+    val safeMaxRows = maxVisibleRows.coerceIn(0, 4)
+    val tileEntries: List<TabEntity?> = essentialTabs + null
+    val rows = tileEntries.chunked(safeColumns)
+    val tileHeight = 40.dp
+    val rowSpacing = 6.dp
+    val isScrollableCapped = safeMaxRows > 0 && rows.size > safeMaxRows
+    val cappedHeight = tileHeight * safeMaxRows + rowSpacing * (safeMaxRows - 1).coerceAtLeast(0)
+    val gridScrollState = rememberScrollState()
+    val iconSize = if (safeColumns >= 5) 18.dp else 20.dp
+
+    @Composable
+    fun renderGridRows(modifier: Modifier = Modifier) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(rowSpacing)
+        ) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (colIdx in 0 until safeColumns) {
+                        val tab = rowItems.getOrNull(colIdx)
+                        when {
+                            tab != null -> {
+                                var showContextMenu by remember { mutableStateOf(false) }
+                                val isSelected = tab.id == activeTabId
+
+                                Box(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = when {
+                                            isSelected && isLiquidGlass -> Color.White.copy(alpha = 0.22f)
+                                            isSelected -> Color(0xFF27272B)
+                                            isLiquidGlass -> Color.White.copy(alpha = 0.08f)
+                                            else -> Color(0xFF141417)
+                                        },
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = when {
+                                                isSelected && isLiquidGlass -> Color.White.copy(alpha = 0.55f)
+                                                isSelected -> Color(0xFF52525B)
+                                                isLiquidGlass -> Color.White.copy(alpha = 0.22f)
+                                                else -> Color(0xFF222226)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(tileHeight)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .combinedClickable(
+                                                onClick = { onSelectTab(tab.id) },
+                                                onLongClick = { showContextMenu = true }
+                                            )
+                                            .alpha(if (tab.isUnloaded) 0.5f else 1f)
+                                            .testTag("essential_tab_${tab.id}")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ZenTabFaviconIcon(
+                                                url = tab.url,
+                                                contentDescription = tab.title.ifBlank { tab.url },
+                                                isPrivate = tab.isPrivate,
+                                                size = iconSize,
+                                                tint = if (isSelected) Color(0xFFF4F4F6) else Color(0xFFD4D4D8),
+                                                shape = RoundedCornerShape(5.dp)
+                                            )
+                                        }
+                                    }
+
+                                    TabContextMenu(
+                                        expanded = showContextMenu,
+                                        tab = tab,
+                                        workspaces = workspaces,
+                                        onDismiss = { showContextMenu = false },
+                                        onUnload = { onUnloadTab(tab) },
+                                        onClose = { onCloseTab(tab.id) },
+                                        onDuplicate = { onDuplicateTab(tab) },
+                                        onToggleBookmark = { onToggleBookmarkTab(tab) },
+                                        onToggleEssential = { onToggleEssentialTab(tab) },
+                                        onTogglePin = { onTogglePinTab(tab) },
+                                        onMoveToWorkspace = { wsId -> onMoveTabToWorkspace(tab, wsId) },
+                                        onSaveOffline = { onSaveTabOffline(tab) }
                                     )
                                 }
                             }
+                            colIdx < rowItems.size -> {
+                                Surface(
+                                    onClick = onOpenEssentialsManager,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isLiquidGlass) Color.White.copy(alpha = 0.06f) else Color(0xFF101013),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isLiquidGlass) Color.White.copy(alpha = 0.20f) else Color(0xFF222226)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(tileHeight)
+                                        .testTag("add_essential_tile_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Add Essential Site",
+                                            tint = Color(0xFFA1A1AA),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
-
-                        TabContextMenu(
-                            expanded = showContextMenu,
-                            tab = tab,
-                            workspaces = workspaces,
-                            onDismiss = { showContextMenu = false },
-                            onUnload = { onUnloadTab(tab) },
-                            onClose = { onCloseTab(tab.id) },
-                            onDuplicate = { onDuplicateTab(tab) },
-                            onToggleBookmark = { onToggleBookmarkTab(tab) },
-                            onToggleEssential = { onToggleEssentialTab(tab) },
-                            onTogglePin = { onTogglePinTab(tab) },
-                            onMoveToWorkspace = { wsId -> onMoveTabToWorkspace(tab, wsId) },
-                            onSaveOffline = { onSaveTabOffline(tab) }
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onOpenEssentialsManager,
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isLiquidGlass) Color.White.copy(alpha = 0.06f) else Color(0xFF101013),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isLiquidGlass) Color.White.copy(alpha = 0.20f) else Color(0xFF222226)
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .testTag("add_essential_tile_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Add Essential Site",
-                            tint = Color(0xFFA1A1AA),
-                            modifier = Modifier.size(16.dp)
-                        )
                     }
                 }
             }
         }
     }
+
+    if (isScrollableCapped) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(cappedHeight)
+                .testTag("essentials_scrollable_grid")
+        ) {
+            renderGridRows(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(gridScrollState)
+                    .padding(end = 6.dp)
+            )
+            if (gridScrollState.maxValue > 0) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(2.5.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 2.dp)
+                ) {
+                    val totalH = size.height
+                    val thumbH = (totalH * (safeMaxRows.toFloat() / rows.size.toFloat())).coerceAtLeast(14.dp.toPx())
+                    val maxOffset = (totalH - thumbH).coerceAtLeast(0f)
+                    val fraction = (gridScrollState.value.toFloat() / gridScrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.12f),
+                        size = size,
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.48f),
+                        topLeft = Offset(0f, maxOffset * fraction),
+                        size = Size(size.width, thumbH),
+                        cornerRadius = CornerRadius(4f, 4f)
+                    )
+                }
+            }
+        }
+    } else {
+        renderGridRows(modifier = Modifier.fillMaxWidth())
+    }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NewTabSwipeableRow(
     openTabsCount: Int,
     showClearButton: Boolean,
     isLiquidGlass: Boolean,
-    customSearchEngines: List<CustomSearchEngineEntity>,
     onCreateNewTab: () -> Unit,
-    onNewTabWithSearchOption: (searchEngineId: String?, isPrivateSearch: Boolean) -> Unit,
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit,
     onClearUnpinnedTabs: () -> Unit
 ) {
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val animatedOffset by animateFloatAsState(targetValue = dragOffsetX, label = "new_tab_swipe")
-    var showSearchOptionsMenu by remember { mutableStateOf(false) }
-    val haptics = LocalHapticFeedback.current
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         HorizontalDivider(
@@ -1906,13 +2008,7 @@ private fun NewTabSwipeableRow(
                     .height(36.dp)
                     .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                     .clip(RoundedCornerShape(8.dp))
-                    .combinedClickable(
-                        onClick = onCreateNewTab,
-                        onLongClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showSearchOptionsMenu = true
-                        }
-                    )
+                    .clickable(onClick = onCreateNewTab)
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures(
                             onDragEnd = {
@@ -1942,7 +2038,7 @@ private fun NewTabSwipeableRow(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = "New Tab (Long press for search engines)",
+                            contentDescription = "New Tab",
                             tint = Color(0xFFF4F4F6),
                             modifier = Modifier.size(16.dp)
                         )
@@ -1977,71 +2073,6 @@ private fun NewTabSwipeableRow(
                                 )
                             }
                         }
-                    }
-                }
-            }
-
-            DropdownMenu(
-                expanded = showSearchOptionsMenu,
-                onDismissRequest = { showSearchOptionsMenu = false },
-                containerColor = Color(0xFF141417),
-                modifier = Modifier.testTag("new_tab_search_options_menu")
-            ) {
-                Text(
-                    text = "Quick Search (One-Time)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFA1A1AA),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-                DropdownMenuItem(
-                    text = { Text("Private Search", color = Color(0xFFF4F4F6)) },
-                    leadingIcon = {
-                        ShadeGlassIcon(tint = Color(0xFFC084FC), size = 16.dp)
-                    },
-                    onClick = {
-                        showSearchOptionsMenu = false
-                        onNewTabWithSearchOption(null, true)
-                    },
-                    modifier = Modifier.testTag("new_tab_option_private_search")
-                )
-                HorizontalDivider(color = Color(0xFF27272A))
-                SearchEngine.entries.forEach { engine ->
-                    DropdownMenuItem(
-                        text = { Text(engine.label, color = Color(0xFFF4F4F6)) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = Color(0xFF60A5FA),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        onClick = {
-                            showSearchOptionsMenu = false
-                            onNewTabWithSearchOption(engine.id, false)
-                        },
-                        modifier = Modifier.testTag("new_tab_option_engine_${engine.id}")
-                    )
-                }
-                if (customSearchEngines.isNotEmpty()) {
-                    HorizontalDivider(color = Color(0xFF27272A))
-                    customSearchEngines.forEach { customEngine ->
-                        DropdownMenuItem(
-                            text = { Text(customEngine.name, color = Color(0xFFF4F4F6)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Language,
-                                    contentDescription = null,
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            onClick = {
-                                showSearchOptionsMenu = false
-                                onNewTabWithSearchOption(customEngine.id, false)
-                            },
-                            modifier = Modifier.testTag("new_tab_option_engine_${customEngine.id}")
-                        )
                     }
                 }
             }
@@ -2081,7 +2112,6 @@ private fun SwipeableVerticalTabRow(
     onEndDrag: () -> Unit
 ) {
     val host = ZenPrivacyEngine.extractHostDisplay(tab.url)
-    val letter = tab.title.firstOrNull()?.uppercaseChar()?.toString() ?: "Z"
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val animatedOffsetX by animateFloatAsState(targetValue = dragOffsetX, label = "tab_swipe")
     var showContextMenu by remember { mutableStateOf(false) }
@@ -2198,24 +2228,14 @@ private fun SwipeableVerticalTabRow(
                                 color = Color(0xFFF4F4F6),
                                 fontWeight = FontWeight.Bold
                             )
-                        } else if (tab.isPrivate) {
-                            ShadeGlassIcon(
-                                tint = Color(0xFFF4F4F6),
-                                size = 13.dp
-                            )
-                        } else if (tab.url == "zen://home") {
-                            Icon(
-                                imageVector = Icons.Default.Language,
-                                contentDescription = null,
-                                tint = Color(0xFFD4D4D8),
-                                modifier = Modifier.size(12.dp)
-                            )
                         } else {
-                            Text(
-                                text = letter,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFF4F4F6),
-                                fontWeight = FontWeight.Medium
+                            ZenTabFaviconIcon(
+                                url = tab.url,
+                                contentDescription = null,
+                                isPrivate = tab.isPrivate,
+                                size = 16.dp,
+                                tint = Color(0xFFD4D4D8),
+                                shape = RoundedCornerShape(4.dp)
                             )
                         }
                     }
@@ -3122,99 +3142,115 @@ private fun SidebarBottomFooterBar(
 
         // Bottom Toolbar Row positioned at the very bottom of the Side Panel (hidden in Minimal Side Panel mode)
         if (!isMinimalMode && showQuickToolsSection) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("sidebar_bottom_toolbar_row"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                enabledTools.forEach { tool ->
-                    when (tool) {
-                        SidebarToolItem.SPLIT_VIEW -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.Splitscreen,
-                                label = "Split View",
-                                active = isSplitView,
-                                onClick = onToggleSplit,
-                                testTag = "quick_tool_split_view"
-                            )
-                        }
-                        SidebarToolItem.PRIVACY_SHIELD -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.Shield,
-                                label = "Shield",
-                                active = false,
-                                onClick = onOpenPrivacy,
-                                testTag = "sidebar_shield_button"
-                            )
-                        }
-                        SidebarToolItem.READER_MODE -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.MenuBook,
-                                label = "Reader",
-                                active = isReaderMode,
-                                onClick = onToggleReader,
-                                testTag = "quick_tool_reader_mode"
-                            )
-                        }
-                        SidebarToolItem.FIREFOX_EXTENSIONS -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.Extension,
-                                label = "Firefox Extensions",
-                                active = enabledExtensionsCount > 0,
-                                onClick = onOpenExtensions,
-                                testTag = "quick_tool_firefox_extensions"
-                            )
-                        }
-                        SidebarToolItem.MEDIA_CAPTURE -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.Videocam,
-                                label = "Media Capture",
-                                active = false,
-                                onClick = onOpenMediaCapture,
-                                testTag = "quick_tool_media_capture"
-                            )
-                        }
-                        SidebarToolItem.ARCHIVE_BOX -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.Inventory2,
-                                label = "Box (Offline, Downloads, Bookmarks, Spaces, History)",
-                                active = isBoxModeActive,
-                                onClick = onToggleBoxMode,
-                                testTag = "quick_tool_archive_box"
-                            )
-                        }
-                        SidebarToolItem.DESKTOP_MODE -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.DesktopWindows,
-                                label = "Desktop",
-                                active = isDesktopMode,
-                                onClick = onToggleDesktopMode,
-                                testTag = "quick_tool_desktop_mode"
-                            )
-                        }
-                        SidebarToolItem.SETTINGS_BUTTON -> {
-                            ToolbarIconToggle(
-                                icon = Icons.Default.Tune,
-                                label = "Settings",
-                                active = false,
-                                onClick = onOpenStudio,
-                                testTag = "quick_tool_sidebar_studio"
-                            )
-                        }
-                        SidebarToolItem.AI_SIDE_PANEL -> {
-                            if (!showWorkspacesSection) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val visibleQuickToolCount = enabledTools.count {
+                    it == SidebarToolItem.SPLIT_VIEW ||
+                        it == SidebarToolItem.PRIVACY_SHIELD ||
+                        it == SidebarToolItem.READER_MODE ||
+                        it == SidebarToolItem.FIREFOX_EXTENSIONS ||
+                        it == SidebarToolItem.MEDIA_CAPTURE ||
+                        it == SidebarToolItem.ARCHIVE_BOX ||
+                        it == SidebarToolItem.DESKTOP_MODE ||
+                        it == SidebarToolItem.SETTINGS_BUTTON ||
+                        (it == SidebarToolItem.AI_SIDE_PANEL && !showWorkspacesSection)
+                }.coerceAtLeast(1)
+                val needsScroll = (visibleQuickToolCount * 38).dp > maxWidth
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .widthIn(min = maxWidth)
+                        .testTag("sidebar_bottom_toolbar_row"),
+                    horizontalArrangement = if (needsScroll) Arrangement.spacedBy(4.dp) else Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    enabledTools.forEach { tool ->
+                        when (tool) {
+                            SidebarToolItem.SPLIT_VIEW -> {
                                 ToolbarIconToggle(
-                                    icon = Icons.Default.AutoAwesome,
-                                    label = "AI Chat Side Panel",
-                                    active = isAiPanelOpen,
-                                    onClick = onToggleAiPanel,
-                                    testTag = "sidebar_ai_panel_button"
+                                    icon = Icons.Default.Splitscreen,
+                                    label = "Split View",
+                                    active = isSplitView,
+                                    onClick = onToggleSplit,
+                                    testTag = "quick_tool_split_view"
                                 )
                             }
+                            SidebarToolItem.PRIVACY_SHIELD -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.Shield,
+                                    label = "Shield",
+                                    active = false,
+                                    onClick = onOpenPrivacy,
+                                    testTag = "sidebar_shield_button"
+                                )
+                            }
+                            SidebarToolItem.READER_MODE -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.MenuBook,
+                                    label = "Reader",
+                                    active = isReaderMode,
+                                    onClick = onToggleReader,
+                                    testTag = "quick_tool_reader_mode"
+                                )
+                            }
+                            SidebarToolItem.FIREFOX_EXTENSIONS -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.Extension,
+                                    label = "Firefox Extensions",
+                                    active = enabledExtensionsCount > 0,
+                                    onClick = onOpenExtensions,
+                                    testTag = "quick_tool_firefox_extensions"
+                                )
+                            }
+                            SidebarToolItem.MEDIA_CAPTURE -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.Videocam,
+                                    label = "Media Capture",
+                                    active = false,
+                                    onClick = onOpenMediaCapture,
+                                    testTag = "quick_tool_media_capture"
+                                )
+                            }
+                            SidebarToolItem.ARCHIVE_BOX -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.Inventory2,
+                                    label = "Box (Offline, Downloads, Bookmarks, Spaces, History)",
+                                    active = isBoxModeActive,
+                                    onClick = onToggleBoxMode,
+                                    testTag = "quick_tool_archive_box"
+                                )
+                            }
+                            SidebarToolItem.DESKTOP_MODE -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.DesktopWindows,
+                                    label = "Desktop",
+                                    active = isDesktopMode,
+                                    onClick = onToggleDesktopMode,
+                                    testTag = "quick_tool_desktop_mode"
+                                )
+                            }
+                            SidebarToolItem.SETTINGS_BUTTON -> {
+                                ToolbarIconToggle(
+                                    icon = Icons.Default.Tune,
+                                    label = "Settings",
+                                    active = false,
+                                    onClick = onOpenStudio,
+                                    testTag = "quick_tool_sidebar_studio"
+                                )
+                            }
+                            SidebarToolItem.AI_SIDE_PANEL -> {
+                                if (!showWorkspacesSection) {
+                                    ToolbarIconToggle(
+                                        icon = Icons.Default.AutoAwesome,
+                                        label = "AI Chat Side Panel",
+                                        active = isAiPanelOpen,
+                                        onClick = onToggleAiPanel,
+                                        testTag = "sidebar_ai_panel_button"
+                                    )
+                                }
+                            }
+                            else -> {}
                         }
-                        else -> {}
                     }
                 }
             }
@@ -3235,7 +3271,7 @@ private fun ToolbarIconToggle(
         shape = RoundedCornerShape(6.dp),
         color = if (active) Color(0xFF27272B) else Color.Transparent,
         modifier = Modifier
-            .size(32.dp)
+            .size(34.dp)
             .testTag(testTag)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -3243,7 +3279,7 @@ private fun ToolbarIconToggle(
                 imageVector = icon,
                 contentDescription = label,
                 tint = Color.White,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
     }

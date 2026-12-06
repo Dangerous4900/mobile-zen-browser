@@ -110,7 +110,8 @@ data class DownloadItemEntity(
     val speedLimitKbps: Long = 0L,
     val sourceDomain: String = "",
     val avgSpeedMbps: Float = 4.4f,
-    val peakSpeedMbps: Float = 15.3f
+    val peakSpeedMbps: Float = 15.3f,
+    val localUri: String = ""
 )
 
 data class DetectedMediaStream(
@@ -301,6 +302,7 @@ enum class TopToolbarToolItem(val id: String, val label: String) {
 enum class SearchEngine(val id: String, val label: String, val searchUrlTemplate: String, val homeDomain: String) {
     DUCKDUCKGO("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s", "duckduckgo.com"),
     GOOGLE("google", "Google", "https://www.google.com/search?q=%s", "google.com"),
+    PERPLEXITY("perplexity", "Perplexity", "https://www.perplexity.ai/search?q=%s", "perplexity.ai"),
     BRAVE("brave", "Brave Search", "https://search.brave.com/search?q=%s", "search.brave.com"),
     STARTPAGE("startpage", "Startpage", "https://www.startpage.com/do/dsearch?query=%s", "startpage.com"),
     BING("bing", "Bing", "https://www.bing.com/search?q=%s", "bing.com"),
@@ -435,6 +437,8 @@ data class SidebarConfig(
     val hasCompletedTutorial: Boolean = false,
     val compactModeAutoHide: Boolean = false,
     val showEssentialGrid: Boolean = true,
+    val essentialColumnsCount: Int = 4,
+    val essentialMaxVisibleRows: Int = 0,
     val showPinnedTabs: Boolean = true,
     val showWorkspaceStripInBottomBar: Boolean = false,
     val showTabFaviconBadges: Boolean = true,
@@ -493,6 +497,8 @@ data class SidebarConfig(
     val startPageBlurEnabled: Boolean = false,
     val startPageBlurRadius: Float = 14f,
     val startPageBrightness: Float = 1.0f,
+    val showHomeScreenWeather: Boolean = true,
+    val showHomeScreenNews: Boolean = true,
     // Compact Mode & Edge Bar Customization
     val edgeBarWidthDp: Float = 6f,
     val edgeBarLengthDp: Float = 96f,
@@ -517,7 +523,7 @@ data class SidebarConfig(
     val enabledSidebarTools: List<SidebarToolItem> = SidebarToolItem.entries.filter {
         it != SidebarToolItem.SPLIT_VIEW && it != SidebarToolItem.MEDIA_CAPTURE &&
             it != SidebarToolItem.PRIVACY_SHIELD && it != SidebarToolItem.CLEAR_TABS &&
-            it != SidebarToolItem.AI_SIDE_PANEL
+            it != SidebarToolItem.AI_SIDE_PANEL && it != SidebarToolItem.FIREFOX_EXTENSIONS
     },
     val enabledTopToolbarTools: List<TopToolbarToolItem> = listOf(
         TopToolbarToolItem.BACK,

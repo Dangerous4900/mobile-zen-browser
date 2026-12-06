@@ -79,12 +79,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DownloadItemEntity
+import com.example.downloads.ZenDownloader
 import com.example.ui.ZenBrowserUiState
 
 /**
@@ -882,11 +884,22 @@ private fun AdmCompletedDownloadCard(
     item: DownloadItemEntity,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     Surface(
+        onClick = {
+            ZenDownloader.openDownloadedFileWithOptions(
+                context = context,
+                fileName = item.fileName,
+                rawMimeType = item.mimeType,
+                localUri = item.localUri
+            )
+        },
         shape = RoundedCornerShape(12.dp),
         color = Color(0xFF181820),
         border = BorderStroke(1.dp, Color(0xFF282836)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("adm_completed_card_${item.id}")
     ) {
         Row(
             modifier = Modifier

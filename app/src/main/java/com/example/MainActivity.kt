@@ -38,6 +38,35 @@ class MainActivity : FragmentActivity() {
     private var downEdgeCandidate: Int = com.example.ui.BACK_EDGE_NONE
     private var recentCancelledSwipeEdge: Int = com.example.ui.BACK_EDGE_NONE
     private var recentCancelledSwipeAtMs: Long = 0L
+    private var pendingOpenDownloadsBoxFullscreen by mutableStateOf(false)
+
+    private fun hasOpenDownloadsBoxIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        return intent.action == com.example.downloads.ZenDownloader.ACTION_OPEN_DOWNLOADS_BOX ||
+            intent.getBooleanExtra(com.example.downloads.ZenDownloader.EXTRA_OPEN_DOWNLOADS_BOX_FULLSCREEN, false)
+    }
+
+    private fun consumeOpenDownloadsIntent(intent: Intent?) {
+        intent?.removeExtra(com.example.downloads.ZenDownloader.EXTRA_OPEN_DOWNLOADS_BOX_FULLSCREEN)
+        if (intent?.action == com.example.downloads.ZenDownloader.ACTION_OPEN_DOWNLOADS_BOX) {
+            intent.action = null
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (hasOpenDownloadsBoxIntent(intent)) {
+            consumeOpenDownloadsIntent(intent)
+            pendingOpenDownloadsBoxFullscreen = true
+            viewModelRef?.openDownloadsBoxFullscreen()
+        } else {
+            val externalUrl = intent.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+            if (!externalUrl.isNullOrBlank()) {
+                viewModelRef?.createNewTab(externalUrl)
+            }
+        }
+    }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
         if (isInPictureInPictureMode) {
@@ -90,11 +119,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private val database: ZenDatabase by lazy {
-        Room.databaseBuilder(
-            applicationContext,
-            ZenDatabase::class.java,
-            "zen_browser.db"
-        ).fallbackToDestructiveMigration(true).build()
+        ZenDatabase.getInstance(applicationContext)
     }
 
     private val repository: ZenRepository by lazy {
@@ -208,6 +233,10 @@ class MainActivity : FragmentActivity() {
         com.example.privacy.ZenAdBlockList.load(applicationContext)
 
         val initialExternalUrl = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+        if (hasOpenDownloadsBoxIntent(intent)) {
+            consumeOpenDownloadsIntent(intent)
+            pendingOpenDownloadsBoxFullscreen = true
+        }
 
         setContent {
             val browserViewModel: ZenBrowserViewModel = viewModel(
@@ -413,6 +442,13 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(initialExternalUrl) {
                 if (!initialExternalUrl.isNullOrBlank()) {
                     browserViewModel.createNewTab(initialExternalUrl)
+                }
+            }
+
+            LaunchedEffect(pendingOpenDownloadsBoxFullscreen) {
+                if (pendingOpenDownloadsBoxFullscreen) {
+                    pendingOpenDownloadsBoxFullscreen = false
+                    browserViewModel.openDownloadsBoxFullscreen()
                 }
             }
 

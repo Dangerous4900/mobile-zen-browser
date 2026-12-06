@@ -44,6 +44,8 @@ class ZenRepository(
         val HAS_COMPLETED_TUTORIAL = booleanPreferencesKey("has_completed_tutorial_v1")
         val COMPACT_MODE = booleanPreferencesKey("compact_mode")
         val SHOW_ESSENTIALS = booleanPreferencesKey("show_essentials")
+        val ESSENTIAL_COLUMNS_COUNT = intPreferencesKey("essential_columns_count")
+        val ESSENTIAL_MAX_VISIBLE_ROWS = intPreferencesKey("essential_max_visible_rows")
         val SHOW_PINNED = booleanPreferencesKey("show_pinned")
         val SHOW_WORKSPACE_STRIP = booleanPreferencesKey("show_workspace_strip")
         val SHOW_FAVICONS = booleanPreferencesKey("show_favicons")
@@ -128,6 +130,8 @@ class ZenRepository(
         val PAGE_ZOOM_PERCENT = intPreferencesKey("page_zoom_percent")
         val AUTO_UNLOAD_MINUTES = intPreferencesKey("auto_unload_minutes")
         val BOTTOM_BAR_SWIPE_TAB_SWITCH = booleanPreferencesKey("bottom_bar_swipe_tab_switch")
+        val SHOW_HOME_SCREEN_WEATHER = booleanPreferencesKey("show_home_screen_weather")
+        val SHOW_HOME_SCREEN_NEWS = booleanPreferencesKey("show_home_screen_news")
     }
 
     val sidebarConfigFlow: Flow<SidebarConfig>? = context?.dataStore?.data?.map { prefs ->
@@ -178,6 +182,8 @@ class ZenRepository(
             hasCompletedTutorial = prefs[Keys.HAS_COMPLETED_TUTORIAL] ?: false,
             compactModeAutoHide = prefs[Keys.COMPACT_MODE] ?: false,
             showEssentialGrid = prefs[Keys.SHOW_ESSENTIALS] ?: true,
+            essentialColumnsCount = (prefs[Keys.ESSENTIAL_COLUMNS_COUNT] ?: 4).coerceIn(2, 6),
+            essentialMaxVisibleRows = (prefs[Keys.ESSENTIAL_MAX_VISIBLE_ROWS] ?: 0).coerceIn(0, 4),
             showPinnedTabs = prefs[Keys.SHOW_PINNED] ?: true,
             showWorkspaceStripInBottomBar = prefs[Keys.SHOW_WORKSPACE_STRIP] ?: false,
             showTabFaviconBadges = prefs[Keys.SHOW_FAVICONS] ?: true,
@@ -229,6 +235,8 @@ class ZenRepository(
             startPageBlurEnabled = prefs[Keys.START_PAGE_BLUR_ENABLED] ?: false,
             startPageBlurRadius = prefs[Keys.START_PAGE_BLUR_RADIUS] ?: 14f,
             startPageBrightness = prefs[Keys.START_PAGE_BRIGHTNESS] ?: 1.0f,
+            showHomeScreenWeather = prefs[Keys.SHOW_HOME_SCREEN_WEATHER] ?: true,
+            showHomeScreenNews = prefs[Keys.SHOW_HOME_SCREEN_NEWS] ?: true,
             edgeBarWidthDp = prefs[Keys.EDGE_BAR_WIDTH] ?: 6f,
             edgeBarLengthDp = prefs[Keys.EDGE_BAR_LENGTH] ?: 96f,
             edgeBarVerticalOffsetFraction = prefs[Keys.EDGE_BAR_OFFSET] ?: 0.5f,
@@ -296,6 +304,8 @@ class ZenRepository(
             prefs[Keys.HAS_COMPLETED_TUTORIAL] = config.hasCompletedTutorial
             prefs[Keys.COMPACT_MODE] = config.compactModeAutoHide
             prefs[Keys.SHOW_ESSENTIALS] = config.showEssentialGrid
+            prefs[Keys.ESSENTIAL_COLUMNS_COUNT] = config.essentialColumnsCount.coerceIn(2, 6)
+            prefs[Keys.ESSENTIAL_MAX_VISIBLE_ROWS] = config.essentialMaxVisibleRows.coerceIn(0, 4)
             prefs[Keys.SHOW_PINNED] = config.showPinnedTabs
             prefs[Keys.SHOW_WORKSPACE_STRIP] = config.showWorkspaceStripInBottomBar
             prefs[Keys.SHOW_FAVICONS] = config.showTabFaviconBadges
@@ -331,6 +341,8 @@ class ZenRepository(
             prefs[Keys.START_PAGE_BLUR_ENABLED] = config.startPageBlurEnabled
             prefs[Keys.START_PAGE_BLUR_RADIUS] = config.startPageBlurRadius
             prefs[Keys.START_PAGE_BRIGHTNESS] = config.startPageBrightness
+            prefs[Keys.SHOW_HOME_SCREEN_WEATHER] = config.showHomeScreenWeather
+            prefs[Keys.SHOW_HOME_SCREEN_NEWS] = config.showHomeScreenNews
             prefs[Keys.EDGE_BAR_WIDTH] = config.edgeBarWidthDp
             prefs[Keys.EDGE_BAR_LENGTH] = config.edgeBarLengthDp
             prefs[Keys.EDGE_BAR_OFFSET] = config.edgeBarVerticalOffsetFraction
@@ -393,16 +405,47 @@ class ZenRepository(
         zenDao.deleteHistoryOlderThan(cutoffTimestamp)
     }
 
+    private val lastSessionPrefs by lazy {
+        context?.applicationContext?.getSharedPreferences("zen_last_session_prefs", Context.MODE_PRIVATE)
+    }
+
+    fun saveLastSessionStateImmediate(workspaceId: String, tabId: String) {
+        val prefs = lastSessionPrefs ?: return
+        prefs.edit().apply {
+            if (workspaceId.isNotBlank()) putString("last_active_workspace_id", workspaceId)
+            putString("last_active_tab_id", tabId)
+            putBoolean("has_saved_session", true)
+            putLong("last_session_saved_at", System.currentTimeMillis())
+        }.apply()
+    }
+
     suspend fun saveLastSessionState(workspaceId: String, tabId: String) {
+        saveLastSessionStateImmediate(workspaceId, tabId)
+        val now = System.currentTimeMillis()
         context?.dataStore?.edit { prefs ->
             if (workspaceId.isNotBlank()) prefs[Keys.LAST_ACTIVE_WORKSPACE_ID] = workspaceId
-            if (tabId.isNotBlank()) prefs[Keys.LAST_ACTIVE_TAB_ID] = tabId
+            prefs[Keys.LAST_ACTIVE_TAB_ID] = tabId
+            prefs[Keys.LAST_SESSION_TIMESTAMP] = now
         }
     }
 
     suspend fun getLastSessionState(): Pair<String?, String?> {
-        val prefs = context?.dataStore?.data?.first() ?: return Pair(null, null)
-        return Pair(prefs[Keys.LAST_ACTIVE_WORKSPACE_ID], prefs[Keys.LAST_ACTIVE_TAB_ID])
+        val sp = lastSessionPrefs
+        val hasSavedInSp = sp?.getBoolean("has_saved_session", false) == true
+        val spSavedAt = sp?.getLong("last_session_saved_at", 0L) ?: 0L
+        val prefs = context?.dataStore?.data?.first()
+        val dsTabId = prefs?.get(Keys.LAST_ACTIVE_TAB_ID)
+        val dsWsId = prefs?.get(Keys.LAST_ACTIVE_WORKSPACE_ID)
+        val dsSavedAt = prefs?.get(Keys.LAST_SESSION_TIMESTAMP) ?: 0L
+
+        return if (hasSavedInSp && (dsTabId == null || spSavedAt >= dsSavedAt)) {
+            Pair(
+                sp?.getString("last_active_workspace_id", dsWsId),
+                sp?.getString("last_active_tab_id", "")
+            )
+        } else {
+            Pair(dsWsId, dsTabId)
+        }
     }
 
     suspend fun seedDefaultsIfEmpty() {
@@ -1117,6 +1160,8 @@ class ZenRepository(
     suspend fun updateTabs(tabs: List<TabEntity>) = zenDao.updateTabs(tabs)
     suspend fun deleteTab(tabId: String) = zenDao.deleteTabById(tabId)
     suspend fun clearUnpinnedTabs() = zenDao.clearAllUnpinnedTabs()
+    suspend fun clearAllTabs() = zenDao.clearAllTabs()
+    suspend fun clearAllWorkspaces() = zenDao.clearAllWorkspaces()
     suspend fun updateMod(mod: ZenModEntity) = zenDao.updateMod(mod)
 
     suspend fun insertFirefoxExtension(extension: FirefoxExtensionEntity) =

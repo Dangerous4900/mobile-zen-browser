@@ -111,10 +111,13 @@ fun ZenTabOverview(
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
-                                            Text(
-                                                text = (tab.title.firstOrNull() ?: tab.url.firstOrNull() ?: '•').uppercase(),
-                                                style = MaterialTheme.typography.headlineMedium,
-                                                color = Color(0xFF52525B)
+                                            ZenTabFaviconIcon(
+                                                url = tab.url,
+                                                contentDescription = tab.title,
+                                                isPrivate = tab.isPrivate,
+                                                size = 34.dp,
+                                                tint = Color(0xFFA1A1AA),
+                                                shape = RoundedCornerShape(8.dp)
                                             )
                                         }
                                     }
@@ -168,17 +171,23 @@ fun ZenContextMenu(
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 @Composable
-                fun item(label: String, testTag: String? = null, onClick: () -> Unit) {
+                fun item(label: String, testTag: String? = null, trackDownloadOrigin: Boolean = false, onClick: () -> Unit) {
+                    val (originMod, reportOrigin) = rememberDownloadOriginTracker()
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodyLarge,
                         color = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(if (trackDownloadOrigin) originMod else Modifier)
                             .then(
                                 if (testTag != null) Modifier.testTag(testTag) else Modifier
                             )
-                            .clickable { onClick(); onDismiss() }
+                            .clickable {
+                                if (trackDownloadOrigin) reportOrigin()
+                                onClick()
+                                onDismiss()
+                            }
                             .padding(horizontal = 18.dp, vertical = 13.dp)
                     )
                 }
@@ -192,14 +201,14 @@ fun ZenContextMenu(
                     if (info.linkUrl == null) {
                         item("Open At a Glance", "context_menu_image_at_a_glance") { onOpenAtAGlance(img) }
                     }
-                    item("Download image", "context_menu_download_image") { onDownload(img) }
+                    item("Download image", "context_menu_download_image", trackDownloadOrigin = true) { onDownload(img) }
                     item("Share image", "context_menu_share_image") { onShare(img) }
                     item("Open image in new tab", "context_menu_open_image_new_tab") { onOpenInNewTab(img) }
                     item("Copy image link", "context_menu_copy_image_link") { onCopy(img) }
                 }
                 info.mediaUrl?.let { media ->
                     item("Open At a Glance", "context_menu_media_at_a_glance") { onOpenAtAGlance(media) }
-                    item("Download media", "context_menu_download_media") { onDownload(media) }
+                    item("Download media", "context_menu_download_media", trackDownloadOrigin = true) { onDownload(media) }
                     item("Copy media link", "context_menu_copy_media_link") { onCopy(media) }
                 }
             }

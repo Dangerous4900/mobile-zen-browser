@@ -34,7 +34,8 @@ data class ZenDownloadEvent(
     val totalBytes: Long,
     val speedBytesPerSec: Long,
     /** "downloading", "paused", "completed", "cancelled", or "failed" */
-    val state: String
+    val state: String,
+    val localUri: String = ""
 )
 
 data class ZenContextInfo(val imageUrl: String?, val linkUrl: String?, val mediaUrl: String?, val title: String?)
@@ -53,6 +54,8 @@ interface ZenGeckoCallback {
     fun onPasswordFieldDetected(domain: String, url: String) {}
     fun onSecurityChange(snapshot: TabSecuritySnapshot) {}
     fun onArticleTextForTts(title: String, text: String) {}
+    fun onLoadError(errorState: ZenErrorPages.TabLoadErrorState) {}
+    fun onPageStarted(url: String) {}
 }
 
 object ZenGeckoManager {
@@ -112,10 +115,12 @@ object ZenGeckoManager {
         done: Long,
         total: Long,
         speed: Long,
-        state: String
+        state: String,
+        localUri: String = ""
     ) {
         val resolvedTotal = if (total > 0) total else if (state == "completed") done else 0L
-        val ev = ZenDownloadEvent(id, name, url, mime, done, resolvedTotal, speed, state)
+        val resolvedLocalUri = if (localUri.isNotBlank()) localUri else com.example.downloads.ZenDownloader.getSavedUri(id).orEmpty()
+        val ev = ZenDownloadEvent(id, name, url, mime, done, resolvedTotal, speed, state, resolvedLocalUri)
         mainHandler.post { downloadEvents?.invoke(ev) }
     }
 
@@ -151,7 +156,8 @@ object ZenGeckoManager {
                     cancelled -> "cancelled"
                     else -> "failed"
                 }
-                emitDownloadEvent(id, name, url, mime, bytes, if (ok) bytes else total, 0L, finalState)
+                val savedUri = if (ok) com.example.downloads.ZenDownloader.getSavedUri(id).orEmpty() else ""
+                emitDownloadEvent(id, name, url, mime, bytes, if (ok) bytes else total, 0L, finalState, savedUri)
                 com.example.downloads.ZenDownloader.notifyFinished(ctx, id, name, ok)
             },
             onStateChange = { state, done, t, speed ->
@@ -391,9 +397,28 @@ object ZenGeckoManager {
     private val tabSecuritySnapshots = ConcurrentHashMap<String, TabSecuritySnapshot>()
     private val attachedViews = ConcurrentHashMap<String, org.mozilla.geckoview.GeckoView>()
     private val attachedAiViews = ConcurrentHashMap<String, org.mozilla.geckoview.GeckoView>()
+    data class NativeExtensionActionUi(
+        val extensionId: String,
+        val title: String = "",
+        val badgeText: String = "",
+        val badgeBackgroundColor: Int? = null,
+        val badgeTextColor: Int? = null,
+        val enabled: Boolean = true,
+        val hasAction: Boolean = false,
+        val hasOptionsPage: Boolean = false,
+        val iconBitmap: android.graphics.Bitmap? = null
+    )
+
     private val installedGeckoExtensions = ConcurrentHashMap<String, WebExtension>()
     private val slugToGeckoId = ConcurrentHashMap<String, String>()
-    private val extensionActions = ConcurrentHashMap<String, WebExtension.Action>()
+    private val defaultExtensionActions = ConcurrentHashMap<String, WebExtension.Action>()
+    private val tabExtensionActions = ConcurrentHashMap<String, WebExtension.Action>()
+    private val extensionIconBitmaps = ConcurrentHashMap<String, android.graphics.Bitmap>()
+    private val extensionIconKeys = ConcurrentHashMap<String, Int>()
+    private val _nativeActionStates = kotlinx.coroutines.flow.MutableStateFlow<Map<String, NativeExtensionActionUi>>(emptyMap())
+    val nativeActionStates: kotlinx.coroutines.flow.StateFlow<Map<String, NativeExtensionActionUi>> = _nativeActionStates
+    private val popupCloseCallbacks = ConcurrentHashMap<GeckoSession, () -> Unit>()
+    @Volatile private var focusedTabId: String = ""
     private val BUILT_IN_EXTENSION_IDS = setOf(
         "page-ux@zenbrowser.com",
         "adblock@zenbrowser.com",
@@ -401,6 +426,8 @@ object ZenGeckoManager {
         "datasaver@zenbrowser.com"
     )
     @Volatile var onOpenNewTabRequested: ((String) -> Unit)? = null
+    @Volatile var onCloseTabRequested: ((String) -> Unit)? = null
+    @Volatile var onUpdateTabRequested: ((tabId: String, url: String?, active: Boolean?) -> Unit)? = null
     @Volatile var onSyncNativeExtension: ((id: String, name: String, slug: String, version: String, enabled: Boolean, allowPrivate: Boolean) -> Unit)? = null
     @Volatile private var pendingPopupCallback: ((GeckoSession?) -> Unit)? = null
     @Volatile private var pageUxPort: WebExtension.Port? = null
@@ -444,6 +471,7 @@ object ZenGeckoManager {
     }
 
     fun setFocusedTab(tabId: String) {
+        focusedTabId = tabId
         val rt = runtime ?: return
         val focusedSession = sessionPool[tabId] ?: return
         sessionPool.forEach { (id, sess) ->
@@ -452,6 +480,9 @@ object ZenGeckoManager {
             }
         }
         runCatching { focusedSession.setActive(true) }
+        installedGeckoExtensions.values.forEach { ext ->
+            publishNativeActionState(ext)
+        }
     }
 
     fun attachSessionToView(tabId: String, view: org.mozilla.geckoview.GeckoView) {
@@ -726,6 +757,12 @@ object ZenGeckoManager {
                     }
                 }
             }
+            "openTabFromExtension" -> {
+                val targetUrl = obj.optString("url").trim()
+                if (targetUrl.isNotBlank() && targetUrl != "about:blank") {
+                    mainHandler.post { onOpenNewTabRequested?.invoke(targetUrl) }
+                }
+            }
         }
         return null
     }
@@ -799,6 +836,76 @@ object ZenGeckoManager {
         return if (addonIdx >= 0 && addonIdx + 1 < segments.size) segments[addonIdx + 1].lowercase() else ""
     }
 
+    fun registerPopupCloseCallback(session: GeckoSession, onClose: () -> Unit) {
+        popupCloseCallbacks[session] = onClose
+    }
+
+    fun unregisterPopupCloseCallback(session: GeckoSession) {
+        popupCloseCallbacks.remove(session)
+    }
+
+    private fun resolveMergedAction(extId: String, tabId: String = focusedTabId): WebExtension.Action? {
+        val def = defaultExtensionActions[extId]
+        val tabAct = if (tabId.isNotBlank()) tabExtensionActions["$tabId::$extId"] else null
+        return when {
+            tabAct != null && def != null -> runCatching { tabAct.withDefault(def) }.getOrDefault(tabAct)
+            tabAct != null -> tabAct
+            else -> def
+        }
+    }
+
+    private fun publishNativeActionState(ext: WebExtension) {
+        val merged = resolveMergedAction(ext.id)
+        val iconObj = merged?.icon ?: ext.metaData?.icon
+        val iconKey = if (iconObj != null) System.identityHashCode(iconObj) else 0
+        if (iconObj != null && extensionIconKeys[ext.id] != iconKey) {
+            extensionIconKeys[ext.id] = iconKey
+            runCatching {
+                iconObj.getBitmap(96).accept(
+                    { bmp ->
+                        if (bmp != null) {
+                            extensionIconBitmaps[ext.id] = bmp
+                            emitActionUiSnapshot(ext, merged)
+                        }
+                    },
+                    { }
+                )
+            }
+        }
+        emitActionUiSnapshot(ext, merged)
+    }
+
+    private fun emitActionUiSnapshot(ext: WebExtension, merged: WebExtension.Action?) {
+        val ui = NativeExtensionActionUi(
+            extensionId = ext.id,
+            title = merged?.title?.takeIf { it.isNotBlank() }
+                ?: ext.metaData?.name?.takeIf { it.isNotBlank() }
+                ?: ext.id,
+            badgeText = merged?.badgeText.orEmpty(),
+            badgeBackgroundColor = merged?.badgeBackgroundColor,
+            badgeTextColor = merged?.badgeTextColor,
+            enabled = (merged?.enabled ?: true) && (ext.metaData?.enabled ?: true),
+            hasAction = merged != null,
+            hasOptionsPage = !ext.metaData?.optionsPageUrl.isNullOrBlank(),
+            iconBitmap = extensionIconBitmaps[ext.id]
+        )
+        _nativeActionStates.value = _nativeActionStates.value.toMutableMap().apply {
+            put(ext.id, ui)
+        }
+    }
+
+    private fun removeNativeExtensionState(extId: String) {
+        installedGeckoExtensions.remove(extId)
+        defaultExtensionActions.remove(extId)
+        tabExtensionActions.keys.removeIf { it.endsWith("::$extId") }
+        extensionIconBitmaps.remove(extId)
+        extensionIconKeys.remove(extId)
+        slugToGeckoId.entries.removeIf { it.value == extId }
+        _nativeActionStates.value = _nativeActionStates.value.toMutableMap().apply {
+            remove(extId)
+        }
+    }
+
     private fun createExtensionPopupSession(rt: GeckoRuntime): GeckoResult<GeckoSession> {
         val cb = pendingPopupCallback
         pendingPopupCallback = null
@@ -813,8 +920,127 @@ object ZenGeckoManager {
                 return null
             }
         }
+        popupSession.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                mainHandler.post {
+                    popupCloseCallbacks.remove(session)?.invoke()
+                }
+            }
+        }
+        popupSession.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onAlertPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showAlert("Extension", prompt)
+
+            override fun onButtonPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showButtonConfirm("Extension", prompt)
+
+            override fun onTextPrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showTextPrompt("Extension", prompt)
+
+            override fun onChoicePrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                ZenPromptController.showChoicePrompt("Extension", prompt)
+
+            override fun onFilePrompt(
+                s: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? =
+                handleFilePrompt(prompt)
+        }
         mainHandler.post { cb?.invoke(popupSession) }
         return GeckoResult.fromValue(popupSession)
+    }
+
+    private fun bindExtensionToSession(
+        rt: GeckoRuntime,
+        session: GeckoSession,
+        tabId: String,
+        ext: WebExtension
+    ) {
+        if (!session.isOpen) return
+        runCatching {
+            session.webExtensionController.setActionDelegate(ext, object : WebExtension.ActionDelegate {
+                override fun onBrowserAction(
+                    extension: WebExtension,
+                    actionSession: GeckoSession?,
+                    action: WebExtension.Action
+                ) {
+                    val key = "$tabId::${extension.id}"
+                    tabExtensionActions[key] = action
+                    if (tabId == focusedTabId || defaultExtensionActions[extension.id] == null) {
+                        publishNativeActionState(extension)
+                    }
+                }
+
+                override fun onPageAction(
+                    extension: WebExtension,
+                    actionSession: GeckoSession?,
+                    action: WebExtension.Action
+                ) {
+                    val key = "$tabId::${extension.id}"
+                    tabExtensionActions[key] = action
+                    if (tabId == focusedTabId) {
+                        publishNativeActionState(extension)
+                    }
+                }
+
+                override fun onTogglePopup(
+                    extension: WebExtension,
+                    action: WebExtension.Action
+                ): GeckoResult<GeckoSession>? {
+                    tabExtensionActions["$tabId::${extension.id}"] = action
+                    publishNativeActionState(extension)
+                    return createExtensionPopupSession(rt)
+                }
+
+                override fun onOpenPopup(
+                    extension: WebExtension,
+                    action: WebExtension.Action
+                ): GeckoResult<GeckoSession>? {
+                    tabExtensionActions["$tabId::${extension.id}"] = action
+                    publishNativeActionState(extension)
+                    return createExtensionPopupSession(rt)
+                }
+            })
+        }
+        runCatching {
+            session.webExtensionController.setTabDelegate(ext, object : WebExtension.SessionTabDelegate {
+                override fun onCloseTab(
+                    source: WebExtension?,
+                    targetSession: GeckoSession
+                ): GeckoResult<AllowOrDeny> {
+                    mainHandler.post { onCloseTabRequested?.invoke(tabId) }
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+
+                override fun onUpdateTab(
+                    source: WebExtension,
+                    targetSession: GeckoSession,
+                    details: WebExtension.UpdateTabDetails
+                ): GeckoResult<AllowOrDeny> {
+                    val nextUrl = details.url?.takeIf { it.isNotBlank() }
+                    val nextActive = details.active
+                    mainHandler.post {
+                        if (nextUrl != null) {
+                            runCatching { targetSession.loadUri(nextUrl) }
+                        }
+                        onUpdateTabRequested?.invoke(tabId, nextUrl, nextActive)
+                    }
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+            })
+        }
     }
 
     private fun registerUserExtension(rt: GeckoRuntime, ext: WebExtension, slugHint: String = "") {
@@ -853,9 +1079,17 @@ object ZenGeckoManager {
                     session: GeckoSession?,
                     action: WebExtension.Action
                 ) {
-                    if (session == null || !extensionActions.containsKey(extension.id)) {
-                        extensionActions[extension.id] = action
+                    if (session == null) {
+                        defaultExtensionActions[extension.id] = action
+                    } else {
+                        val tid = sessionPool.entries.firstOrNull { it.value === session }?.key
+                        if (tid != null) {
+                            tabExtensionActions["$tid::${extension.id}"] = action
+                        } else {
+                            defaultExtensionActions[extension.id] = action
+                        }
                     }
+                    publishNativeActionState(extension)
                 }
 
                 override fun onPageAction(
@@ -863,14 +1097,23 @@ object ZenGeckoManager {
                     session: GeckoSession?,
                     action: WebExtension.Action
                 ) {
-                    extensionActions.putIfAbsent(extension.id, action)
+                    if (session == null) {
+                        defaultExtensionActions.putIfAbsent(extension.id, action)
+                    } else {
+                        val tid = sessionPool.entries.firstOrNull { it.value === session }?.key
+                        if (tid != null) {
+                            tabExtensionActions["$tid::${extension.id}"] = action
+                        }
+                    }
+                    publishNativeActionState(extension)
                 }
 
                 override fun onTogglePopup(
                     extension: WebExtension,
                     action: WebExtension.Action
                 ): GeckoResult<GeckoSession>? {
-                    extensionActions[extension.id] = action
+                    defaultExtensionActions[extension.id] = action
+                    publishNativeActionState(extension)
                     return createExtensionPopupSession(rt)
                 }
 
@@ -878,11 +1121,16 @@ object ZenGeckoManager {
                     extension: WebExtension,
                     action: WebExtension.Action
                 ): GeckoResult<GeckoSession>? {
-                    extensionActions[extension.id] = action
+                    defaultExtensionActions[extension.id] = action
+                    publishNativeActionState(extension)
                     return createExtensionPopupSession(rt)
                 }
             })
         }
+        sessionPool.forEach { (tabId, sess) ->
+            bindExtensionToSession(rt, sess, tabId, ext)
+        }
+        publishNativeActionState(ext)
         val md = ext.metaData
         if (md != null) {
             val resolvedName = md.name?.takeIf { it.isNotBlank() } ?: ext.id
@@ -929,6 +1177,17 @@ object ZenGeckoManager {
                 GeckoRuntime.create(context.applicationContext, settings).also { rt ->
                     runtime = rt
                     runCatching { rt.webExtensionController.enableExtensionProcessSpawning() }
+                    runCatching {
+                        rt.webExtensionController.setExtensionProcessDelegate(
+                            object : org.mozilla.geckoview.WebExtensionController.ExtensionProcessDelegate {
+                                override fun onDisabledProcessSpawning() {
+                                    mainHandler.postDelayed({
+                                        runCatching { rt.webExtensionController.enableExtensionProcessSpawning() }
+                                    }, 500L)
+                                }
+                            }
+                        )
+                    }
                     runCatching {
                         rt.webExtensionController.setPromptDelegate(object : org.mozilla.geckoview.WebExtensionController.PromptDelegate {
                             override fun onInstallPrompt(extension: WebExtension): GeckoResult<AllowOrDeny>? {
@@ -984,9 +1243,7 @@ object ZenGeckoManager {
                             }
 
                             override fun onUninstalled(extension: WebExtension) {
-                                installedGeckoExtensions.remove(extension.id)
-                                extensionActions.remove(extension.id)
-                                slugToGeckoId.entries.removeIf { it.value == extension.id }
+                                removeNativeExtensionState(extension.id)
                             }
                         })
                     }
@@ -1279,6 +1536,12 @@ object ZenGeckoManager {
         callback: ZenGeckoCallback
     ) {
         tabCallbacks[tabId] = callback
+        val rt = runtime
+        if (rt != null) {
+            installedGeckoExtensions.values.forEach { ext ->
+                bindExtensionToSession(rt, session, tabId, ext)
+            }
+        }
         var currentCanBack = false
         var currentCanForward = false
         var currentTitle: String? = null
@@ -1306,7 +1569,7 @@ object ZenGeckoManager {
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean
             ) {
-                if (!url.isNullOrBlank() && url != "about:blank") {
+                if (!url.isNullOrBlank() && url != "about:blank" && !ZenErrorPages.isErrorSurfaceUrl(url)) {
                     sessionLoadedUrls[tabId] = url
                     callback.onLocationChange(url, currentTitle)
                 }
@@ -1332,7 +1595,7 @@ object ZenGeckoManager {
                 val cleanPath = lowerUri.substringBefore('?').substringBefore('#')
                 val scheme = runCatching { android.net.Uri.parse(uri).scheme?.lowercase() }.getOrNull()
                 if (scheme == "https" &&
-                    (cleanPath.endsWith(".xpi") || cleanPath.endsWith(".user.js"))
+                    (cleanPath.endsWith(".xpi") || cleanPath.endsWith(".crx") || cleanPath.endsWith(".user.js"))
                 ) {
                     mainHandler.post { callback.onInstallAmoExtension(uri, currentTitle) }
                     return GeckoResult.fromValue(org.mozilla.geckoview.AllowOrDeny.DENY)
@@ -1364,7 +1627,21 @@ object ZenGeckoManager {
                 uri: String?,
                 error: org.mozilla.geckoview.WebRequestError
             ): GeckoResult<String>? {
-                return GeckoResult.fromValue(ZenErrorPages.buildErrorDataUrl(uri, error))
+                val failedUri = uri?.takeIf { it.isNotBlank() } ?: sessionLoadedUrls[tabId].orEmpty()
+                val described = ZenErrorPages.describe(error)
+                mainHandler.post {
+                    callback.onLoadError(
+                        ZenErrorPages.TabLoadErrorState(
+                            failedUri = failedUri,
+                            errorCode = error.code,
+                            title = described.title,
+                            summary = described.summary,
+                            errorCodeLabel = described.errorCodeLabel,
+                            isCertificateError = described.isCertificateError
+                        )
+                    )
+                }
+                return GeckoResult.fromValue(ZenErrorPages.buildErrorDataUrl(failedUri, error))
             }
         }
 
@@ -1372,6 +1649,9 @@ object ZenGeckoManager {
             override fun onPageStart(s: GeckoSession, url: String) {
                 tabAtTop[tabId] = true
                 com.example.mediacapture.ZenMediaSniffer.clearTab(tabId)
+                if (!ZenErrorPages.isErrorSurfaceUrl(url) && url != "about:blank") {
+                    mainHandler.post { callback.onPageStarted(url) }
+                }
                 callback.onProgressChange(15, currentCanBack, currentCanForward)
             }
 
@@ -1435,8 +1715,11 @@ object ZenGeckoManager {
                 val lowerUri = response.uri.lowercase()
                 val lowerName = name.lowercase()
                 val isExtensionPackage = mime.equals("application/x-xpinstall", ignoreCase = true) ||
+                    mime.equals("application/x-chrome-extension", ignoreCase = true) ||
                     lowerName.endsWith(".xpi") ||
                     lowerUri.substringBefore('?').substringBefore('#').endsWith(".xpi") ||
+                    lowerName.endsWith(".crx") ||
+                    lowerUri.substringBefore('?').substringBefore('#').endsWith(".crx") ||
                     lowerName.endsWith(".user.js") ||
                     lowerUri.substringBefore('?').substringBefore('#').endsWith(".user.js")
                 if (isExtensionPackage) {
@@ -1468,7 +1751,8 @@ object ZenGeckoManager {
                             cancelled -> "cancelled"
                             else -> "failed"
                         }
-                        emitDownloadEvent(id, name, response.uri, mime, bytes, if (ok) bytes else total, 0L, finalState)
+                        val savedUri = if (ok) com.example.downloads.ZenDownloader.getSavedUri(id).orEmpty() else ""
+                        emitDownloadEvent(id, name, response.uri, mime, bytes, if (ok) bytes else total, 0L, finalState, savedUri)
                         com.example.downloads.ZenDownloader.notifyFinished(ctx, id, name, ok)
                     },
                     onStateChange = { state, done, t, speed ->
@@ -1803,6 +2087,7 @@ object ZenGeckoManager {
         sessionLoadedUrls.remove(tabId)
         tabCallbacks.remove(tabId)
         tabSecuritySnapshots.remove(tabId)
+        tabExtensionActions.keys.removeIf { it.startsWith("$tabId::") }
         com.example.mediacapture.ZenMediaSniffer.clearTab(tabId)
         tabAtTop.remove(tabId)
         mutedTabs.remove(tabId)
@@ -1927,9 +2212,14 @@ object ZenGeckoManager {
     fun hasNativeExtension(slugOrIdOrName: String): Boolean =
         resolveInstalledExtension(slugOrIdOrName) != null
 
+    fun getNativeActionUi(slugOrIdOrName: String): NativeExtensionActionUi? {
+        val ext = resolveInstalledExtension(slugOrIdOrName) ?: return null
+        return _nativeActionStates.value[ext.id]
+    }
+
     fun hasNativePopupOrOptions(slugOrIdOrName: String): Boolean {
         val ext = resolveInstalledExtension(slugOrIdOrName) ?: return false
-        return extensionActions.containsKey(ext.id) || !ext.metaData?.optionsPageUrl.isNullOrBlank()
+        return resolveMergedAction(ext.id) != null || !ext.metaData?.optionsPageUrl.isNullOrBlank()
     }
 
     fun getNativeOptionsUrl(slugOrIdOrName: String): String? =
@@ -1940,7 +2230,7 @@ object ZenGeckoManager {
         onSessionReady: (GeckoSession?) -> Unit
     ): Boolean {
         val ext = resolveInstalledExtension(slugOrIdOrName) ?: return false
-        val action = extensionActions[ext.id]
+        val action = resolveMergedAction(ext.id)
         if (action != null) {
             pendingPopupCallback = onSessionReady
             mainHandler.post {
@@ -2076,9 +2366,7 @@ object ZenGeckoManager {
     fun uninstallNativeWebExtension(slugOrId: String) {
         val rt = runtime ?: return
         val ext = resolveInstalledExtension(slugOrId) ?: return
-        installedGeckoExtensions.remove(ext.id)
-        extensionActions.remove(ext.id)
-        slugToGeckoId.entries.removeIf { it.value == ext.id }
+        removeNativeExtensionState(ext.id)
         mainHandler.post {
             runCatching { rt.webExtensionController.uninstall(ext) }
         }

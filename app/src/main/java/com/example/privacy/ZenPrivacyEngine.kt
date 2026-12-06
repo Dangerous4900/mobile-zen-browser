@@ -840,6 +840,7 @@ object ZenPrivacyEngine {
 
     fun extractHostDisplay(url: String): String {
         if (url.startsWith("zen://search")) return "Google Search"
+        if (url.startsWith("zen://404") || url.startsWith("zen://error")) return "404 — No Internet"
         if (url.startsWith("zen://")) return "New Tab"
         return try {
             val host = Uri.parse(url).host ?: return url
@@ -880,17 +881,97 @@ object ZenPrivacyEngine {
                 };
                 
                 var listeners = [];
+                var storageListeners = [];
+                var notifyStorageChanged = function(changes, areaName) {
+                    if (!changes || Object.keys(changes).length === 0) return;
+                    storageListeners.forEach(function(fn) {
+                        try { fn(changes, areaName || 'local'); } catch(e) {}
+                    });
+                };
+                var cloneValues = function(keys) {
+                    var res = {};
+                    if (typeof keys === 'string') {
+                        if (storageStore[keys] !== undefined) res[keys] = storageStore[keys];
+                    } else if (Array.isArray(keys)) {
+                        keys.forEach(function(k) {
+                            if (storageStore[k] !== undefined) res[k] = storageStore[k];
+                        });
+                    } else if (keys && typeof keys === 'object') {
+                        Object.keys(keys).forEach(function(k) {
+                            res[k] = storageStore[k] !== undefined ? storageStore[k] : keys[k];
+                        });
+                    } else {
+                        res = Object.assign({}, storageStore);
+                    }
+                    return res;
+                };
+                var localArea = {
+                    get: function(keys, cb) {
+                        var res = cloneValues(keys);
+                        if (typeof cb === 'function') setTimeout(function(){ cb(res); }, 0);
+                        return Promise.resolve(res);
+                    },
+                    set: function(obj, cb) {
+                        var changes = {};
+                        if (obj && typeof obj === 'object') {
+                            Object.keys(obj).forEach(function(k) {
+                                changes[k] = { oldValue: storageStore[k], newValue: obj[k] };
+                                storageStore[k] = obj[k];
+                            });
+                            saveStorage();
+                            notifyStorageChanged(changes, 'local');
+                        }
+                        if (typeof cb === 'function') setTimeout(cb, 0);
+                        return Promise.resolve();
+                    },
+                    remove: function(keys, cb) {
+                        var arr = typeof keys === 'string' ? [keys] : (Array.isArray(keys) ? keys : []);
+                        var changes = {};
+                        arr.forEach(function(k) {
+                            if (storageStore[k] !== undefined) {
+                                changes[k] = { oldValue: storageStore[k] };
+                                delete storageStore[k];
+                            }
+                        });
+                        saveStorage();
+                        notifyStorageChanged(changes, 'local');
+                        if (typeof cb === 'function') setTimeout(cb, 0);
+                        return Promise.resolve();
+                    },
+                    clear: function(cb) {
+                        var changes = {};
+                        Object.keys(storageStore).forEach(function(k) {
+                            changes[k] = { oldValue: storageStore[k] };
+                        });
+                        storageStore = {};
+                        saveStorage();
+                        notifyStorageChanged(changes, 'local');
+                        if (typeof cb === 'function') setTimeout(cb, 0);
+                        return Promise.resolve();
+                    }
+                };
                 var browserPolyfill = {
                     runtime: {
                         id: 'zen-mobile-webextensions-runtime',
-                        getURL: function(path) { return 'zen-extension://' + (path || ''); },
+                        lastError: null,
+                        getURL: function(path) { return 'zen-extension://' + String(path || '').replace(/^\/+/, ''); },
                         getManifest: function() {
                             return {
                                 manifest_version: 3,
-                                name: 'Zen Mobile Firefox Add-ons Engine',
-                                version: '2.0.0',
+                                name: 'Zen Mobile & Desktop Extensions Engine',
+                                version: '2.1.0',
                                 permissions: ['storage', 'tabs', 'activeTab', 'webRequest', 'webNavigation', 'cookies']
                             };
+                        },
+                        getPlatformInfo: function(cb) {
+                            var info = { os: 'android', arch: 'arm' };
+                            if (typeof cb === 'function') setTimeout(function(){ cb(info); }, 0);
+                            return Promise.resolve(info);
+                        },
+                        getBrowserInfo: function(cb) {
+                            var info = { name: 'Zen', vendor: 'Mozilla', version: '130.0', buildID: '20240829' };
+                            if (typeof cb === 'function') setTimeout(function(){ cb(info); }, 0);
+                            return Promise.resolve(info);
                         },
                         sendMessage: function(msg, cb) {
                             if (typeof cb === 'function') {
@@ -899,7 +980,7 @@ object ZenPrivacyEngine {
                             return Promise.resolve({ success: true, timestamp: Date.now() });
                         },
                         onMessage: {
-                            addListener: function(fn) { listeners.push(fn); },
+                            addListener: function(fn) { if (typeof fn === 'function' && listeners.indexOf(fn) < 0) listeners.push(fn); },
                             removeListener: function(fn) {
                                 var idx = listeners.indexOf(fn);
                                 if (idx >= 0) listeners.splice(idx, 1);
@@ -908,45 +989,16 @@ object ZenPrivacyEngine {
                         }
                     },
                     storage: {
-                        local: {
-                            get: function(keys, cb) {
-                                var res = {};
-                                if (typeof keys === 'string') {
-                                    res[keys] = storageStore[keys];
-                                } else if (Array.isArray(keys)) {
-                                    keys.forEach(function(k) { res[k] = storageStore[k]; });
-                                } else if (keys && typeof keys === 'object') {
-                                    Object.keys(keys).forEach(function(k) {
-                                        res[k] = storageStore[k] !== undefined ? storageStore[k] : keys[k];
-                                    });
-                                } else {
-                                    res = Object.assign({}, storageStore);
-                                }
-                                if (typeof cb === 'function') setTimeout(function(){ cb(res); }, 0);
-                                return Promise.resolve(res);
+                        local: localArea,
+                        sync: localArea,
+                        session: localArea,
+                        onChanged: {
+                            addListener: function(fn) { if (typeof fn === 'function' && storageListeners.indexOf(fn) < 0) storageListeners.push(fn); },
+                            removeListener: function(fn) {
+                                var idx = storageListeners.indexOf(fn);
+                                if (idx >= 0) storageListeners.splice(idx, 1);
                             },
-                            set: function(obj, cb) {
-                                Object.assign(storageStore, obj);
-                                saveStorage();
-                                if (typeof cb === 'function') setTimeout(cb, 0);
-                                return Promise.resolve();
-                            },
-                            remove: function(keys, cb) {
-                                if (typeof keys === 'string') {
-                                    delete storageStore[keys];
-                                } else if (Array.isArray(keys)) {
-                                    keys.forEach(function(k) { delete storageStore[k]; });
-                                }
-                                saveStorage();
-                                if (typeof cb === 'function') setTimeout(cb, 0);
-                                return Promise.resolve();
-                            },
-                            clear: function(cb) {
-                                storageStore = {};
-                                saveStorage();
-                                if (typeof cb === 'function') setTimeout(cb, 0);
-                                return Promise.resolve();
-                            }
+                            hasListener: function(fn) { return storageListeners.indexOf(fn) >= 0; }
                         }
                     },
                     tabs: {
@@ -962,6 +1014,19 @@ object ZenPrivacyEngine {
                             if (typeof cb === 'function') setTimeout(function(){ cb(tabInfo); }, 0);
                             return Promise.resolve(tabInfo);
                         },
+                        create: function(props, cb) {
+                            var u = props && props.url ? String(props.url) : '';
+                            try {
+                                if (u && typeof browser !== 'undefined' && browser.runtime && browser.runtime.sendNativeMessage) {
+                                    browser.runtime.sendNativeMessage('zenPageUx', { type: 'openTabFromExtension', url: u }).catch(function(){});
+                                } else if (u) {
+                                    window.open(u, '_blank');
+                                }
+                            } catch(e) {}
+                            var created = { id: Date.now(), url: u, active: !(props && props.active === false) };
+                            if (typeof cb === 'function') setTimeout(function(){ cb(created); }, 0);
+                            return Promise.resolve(created);
+                        },
                         sendMessage: function(tabId, message, cb) {
                             listeners.forEach(function(l) {
                                 try { l(message, { id: 'zen-tab' }, function(){}); } catch(e) {}
@@ -971,22 +1036,36 @@ object ZenPrivacyEngine {
                         }
                     },
                     i18n: {
-                        getMessage: function(name) { return name || ''; },
+                        getMessage: function(name, subs) {
+                            var dict = window.__zenExtLocales || {};
+                            var val = dict[name];
+                            if (val === undefined && name) {
+                                val = dict[String(name).toLowerCase()];
+                            }
+                            var text = (val !== undefined && val !== null) ? String(val) : String(name || '');
+                            if (Array.isArray(subs)) {
+                                subs.forEach(function(s, idx) {
+                                    text = text.split('$' + (idx + 1)).join(String(s));
+                                });
+                            } else if (typeof subs === 'string') {
+                                text = text.split('$1').join(subs);
+                            }
+                            return text;
+                        },
                         getUILanguage: function() { return navigator.language || 'en-US'; }
                     }
                 };
-                browserPolyfill.storage.sync = browserPolyfill.storage.local;
                 browserPolyfill.extension = browserPolyfill.runtime;
                 
                 if (!window.browser) window.browser = browserPolyfill;
                 if (!window.chrome) window.chrome = browserPolyfill;
                 
-                // Mobile Userscripts Engine: Greasemonkey / Tampermonkey / Violentmonkey APIs
+                // Mobile & Desktop Userscripts Engine: Greasemonkey / Tampermonkey / Violentmonkey APIs
                 window.unsafeWindow = window;
                 window.GM_info = {
                     script: { name: 'Zen Userscript', version: '1.0' },
-                    scriptHandler: 'Zen Mobile Firefox Add-ons Engine',
-                    version: '2.0.0'
+                    scriptHandler: 'Zen Extensions Engine',
+                    version: '2.1.0'
                 };
                 window.GM_addStyle = function(css) {
                     var s = document.createElement('style');
@@ -995,14 +1074,16 @@ object ZenPrivacyEngine {
                     return s;
                 };
                 window.GM_getValue = function(key, def) {
-                    var v = localStorage.getItem('__zen_gm_' + key);
-                    return v !== null ? JSON.parse(v) : def;
+                    try {
+                        var v = localStorage.getItem('__zen_gm_' + key);
+                        return v !== null ? JSON.parse(v) : def;
+                    } catch(e) { return def; }
                 };
                 window.GM_setValue = function(key, val) {
-                    localStorage.setItem('__zen_gm_' + key, JSON.stringify(val));
+                    try { localStorage.setItem('__zen_gm_' + key, JSON.stringify(val)); } catch(e) {}
                 };
                 window.GM_deleteValue = function(key) {
-                    localStorage.removeItem('__zen_gm_' + key);
+                    try { localStorage.removeItem('__zen_gm_' + key); } catch(e) {}
                 };
                 window.GM_listValues = function() {
                     var list = [];
@@ -1012,25 +1093,36 @@ object ZenPrivacyEngine {
                     }
                     return list;
                 };
-                
-                // Mozilla Add-ons (addons.mozilla.org) Mobile Firefox Extension integration
-                if (window.location.hostname === 'addons.mozilla.org') {
-                    function patchAmoMobileUI() {
-                        var notices = document.querySelectorAll('.Notice-warning, .Notice--warning, .InstallButtonWrapper-notice');
-                        notices.forEach(function(n) {
-                            if (n.textContent && (n.textContent.includes('Firefox') || n.textContent.includes('Android'))) {
-                                n.innerHTML = '<span style="color:#10B981;font-weight:600;">✓ Zen Mobile Firefox Add-ons: Compatible</span>';
+                window.GM_openInTab = function(url) {
+                    return browserPolyfill.tabs.create({ url: url, active: true });
+                };
+                window.GM_registerMenuCommand = function() { return 0; };
+                window.GM_notification = function() {};
+                window.GM_xmlhttpRequest = function(details) {
+                    if (!details || !details.url) return;
+                    fetch(details.url, {
+                        method: details.method || 'GET',
+                        headers: details.headers || undefined,
+                        body: details.data || undefined
+                    }).then(function(resp) {
+                        return resp.text().then(function(txt) {
+                            if (typeof details.onload === 'function') {
+                                details.onload({ status: resp.status, statusText: resp.statusText, responseText: txt, finalUrl: resp.url });
                             }
                         });
-                        var btn = document.querySelector('.AMOPrompt .Button, .InstallButtonWrapper .Button, a.InstallButton, .AMInstallButton-button');
-                        if (btn) {
-                            btn.removeAttribute('disabled');
-                            btn.classList.remove('Button--disabled', 'disabled');
-                        }
-                    }
-                    patchAmoMobileUI();
-                    setInterval(patchAmoMobileUI, 1200);
-                }
+                    }).catch(function(err) {
+                        if (typeof details.onerror === 'function') details.onerror(err);
+                    });
+                };
+                window.GM = {
+                    getValue: function(k, d) { return Promise.resolve(window.GM_getValue(k, d)); },
+                    setValue: function(k, v) { window.GM_setValue(k, v); return Promise.resolve(); },
+                    deleteValue: function(k) { window.GM_deleteValue(k); return Promise.resolve(); },
+                    listValues: function() { return Promise.resolve(window.GM_listValues()); },
+                    openInTab: window.GM_openInTab,
+                    addStyle: function(css) { return Promise.resolve(window.GM_addStyle(css)); },
+                    xmlHttpRequest: window.GM_xmlhttpRequest
+                };
             } catch(e) {}
         })();
         """.trimIndent()

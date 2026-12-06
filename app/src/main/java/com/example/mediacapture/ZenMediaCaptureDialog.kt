@@ -547,11 +547,17 @@ private fun MediaItemCard(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
+                val (dlOriginMod, reportDlOrigin) = com.example.ui.components.rememberDownloadOriginTracker()
                 Surface(
-                    onClick = onDownload,
+                    onClick = {
+                        reportDlOrigin()
+                        onDownload()
+                    },
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.testTag("download_media_btn_${media.id}")
+                    modifier = Modifier
+                        .then(dlOriginMod)
+                        .testTag("download_media_btn_${media.id}")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -677,11 +683,17 @@ private fun MediaPreviewDialog(
                         Text("External Player")
                     }
 
+                    val (previewDlMod, reportPreviewDlOrigin) = com.example.ui.components.rememberDownloadOriginTracker()
                     Surface(
-                        onClick = onDownload,
+                        onClick = {
+                            reportPreviewDlOrigin()
+                            onDownload()
+                        },
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(previewDlMod)
                     ) {
                         Row(
                             modifier = Modifier

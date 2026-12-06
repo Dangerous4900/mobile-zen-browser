@@ -29,6 +29,9 @@ interface ZenDao {
     @Query("DELETE FROM workspaces WHERE isPrivate = 1")
     suspend fun deletePrivateWorkspaces()
 
+    @Query("DELETE FROM workspaces")
+    suspend fun clearAllWorkspaces()
+
     @Query("SELECT * FROM tabs ORDER BY sortOrder ASC, lastAccessed DESC")
     fun getAllTabs(): Flow<List<TabEntity>>
 
@@ -52,6 +55,9 @@ interface ZenDao {
 
     @Query("DELETE FROM tabs WHERE isEssential = 0 AND isPinned = 0")
     suspend fun clearAllUnpinnedTabs()
+
+    @Query("DELETE FROM tabs")
+    suspend fun clearAllTabs()
 
     @Query("DELETE FROM tabs WHERE isPrivate = 1")
     suspend fun deleteAllPrivateTabs()
@@ -219,9 +225,33 @@ interface ZenDao {
         SitePermissionEntity::class,
         SitePreferenceEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class ZenDatabase : RoomDatabase() {
     abstract fun zenDao(): ZenDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: ZenDatabase? = null
+
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE download_items ADD COLUMN localUri TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        fun getInstance(context: android.content.Context): ZenDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: androidx.room.Room.databaseBuilder(
+                    context.applicationContext,
+                    ZenDatabase::class.java,
+                    "zen_browser.db"
+                ).addMigrations(MIGRATION_11_12)
+                    .fallbackToDestructiveMigration(true)
+                    .build()
+                    .also { INSTANCE = it }
+            }
+        }
+    }
 }

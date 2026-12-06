@@ -245,7 +245,8 @@ fun ZenShareAndExportSheet(
     url: String,
     title: String,
     onDismiss: () -> Unit,
-    onShowBanner: (String) -> Unit
+    onShowBanner: (String) -> Unit,
+    onPdfSaved: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     @Suppress("DEPRECATION")
@@ -383,15 +384,17 @@ fun ZenShareAndExportSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val (pdfOriginMod, reportPdfOrigin) = rememberDownloadOriginTracker()
                         OutlinedButton(
                             enabled = !isExportingPdf,
                             onClick = {
+                                reportPdfOrigin()
                                 isExportingPdf = true
                                 ZenGeckoManager.saveSessionAsPdf(tabId, title) { pdf ->
                                     isExportingPdf = false
                                     if (pdf != null) {
                                         exportedPdf = pdf
-                                        onShowBanner("Saved PDF: ${pdf.name}")
+                                        onPdfSaved(pdf)
                                     } else {
                                         onShowBanner("Could not render PDF for this page")
                                     }
@@ -400,6 +403,7 @@ fun ZenShareAndExportSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
+                                .then(pdfOriginMod)
                                 .testTag("export_save_pdf_button")
                         ) {
                             if (isExportingPdf) {

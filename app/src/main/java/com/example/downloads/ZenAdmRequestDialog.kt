@@ -474,8 +474,10 @@ fun ZenAdmRequestDialog(
                         Text("Cancel")
                     }
 
+                    val (originMod, reportOrigin) = com.example.ui.components.rememberDownloadOriginTracker()
                     Surface(
                         onClick = {
+                            reportOrigin()
                             val finalName = if (filenameInput.isNotBlank()) "$filenameInput.$fileExtension" else initialFilename
                             onStartDownload(
                                 AdmDownloadSubmission(
@@ -494,6 +496,7 @@ fun ZenAdmRequestDialog(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .weight(1.3f)
+                            .then(originMod)
                             .testTag("adm_start_download_btn")
                     ) {
                         Row(

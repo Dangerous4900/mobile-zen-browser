@@ -93,7 +93,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FirefoxExtensionEntity
+import com.example.gecko.ZenGeckoManager
 import com.example.ui.ZenBrowserUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -122,16 +128,21 @@ fun ZenExtensionsClintStyleScreen(
     onOpenExtensionPopup: (FirefoxExtensionEntity) -> Unit,
     onOpenAmoStore: () -> Unit,
     onInstallFromUrl: (String) -> Unit,
-    onImportFile: (fileName: String, inputStream: java.io.InputStream) -> Unit
+    onImportFile: (fileName: String, inputStream: java.io.InputStream) -> Unit,
+    onImportUnpackedFolder: (Uri) -> Unit = {},
+    onOpenChromeStore: () -> Unit = {},
+    onOpenStoreUrl: (String) -> Unit = {},
+    onInstallRecommended: (amoSlug: String, displayName: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val nativeActionStates by ZenGeckoManager.nativeActionStates.collectAsStateWithLifecycle()
     var filter by remember { mutableIntStateOf(0) } // 0: All, 1: Enabled, 2: Disabled
     var showLinkDialog by remember { mutableStateOf(false) }
     var selectedDetailExtension by remember { mutableStateOf<FirefoxExtensionEntity?>(null) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
 
-    // File picker launcher
+    // File picker launcher (.xpi / .crx / .zip / .user.js)
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -143,6 +154,16 @@ fun ZenExtensionsClintStyleScreen(
                     Toast.makeText(context, "Installing $fileName...", Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+    }
+
+    // Unpacked directory picker launcher (desktop / developer extensions)
+    val directoryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            onImportUnpackedFolder(treeUri)
+            Toast.makeText(context, "Loading unpacked extension folder...", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -243,16 +264,35 @@ fun ZenExtensionsClintStyleScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // ClintGecko HeroCard
+                    // HeroCard with Mobile + Desktop stores & loaders
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         ClintStyleHeroCard(
                             onCount = onCount,
                             offCount = offCount,
                             onGetAddons = onOpenAmoStore,
+                            onOpenChromeStore = onOpenChromeStore,
                             onPickFile = {
                                 filePickerLauncher.launch(arrayOf("*/*"))
                             },
+                            onLoadUnpacked = {
+                                directoryPickerLauncher.launch(null)
+                            },
                             onLink = { showLinkDialog = true }
+                        )
+                    }
+
+                    // Quick Stores & Featured Desktop/Mobile Add-ons Strip
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        UniversalExtensionStoresStrip(
+                            installedExtensions = extensions,
+                            onOpenStoreUrl = { storeUrl ->
+                                if (storeUrl.contains("chromewebstore", true)) {
+                                    onOpenChromeStore()
+                                } else {
+                                    onOpenStoreUrl(storeUrl)
+                                }
+                            },
+                            onInstallRecommended = onInstallRecommended
                         )
                     }
 
@@ -294,8 +334,19 @@ fun ZenExtensionsClintStyleScreen(
                     // Extension Cards
                     items(filtered, key = { it.id }) { ext ->
                         val isPinned = uiState.sidebarConfig.pinnedExtensionIds.contains(ext.id)
+                        val nativeUi = remember(ext.id, ext.amoSlug, ext.name, nativeActionStates) {
+                            resolveClintNativeUi(ext, nativeActionStates)
+                        }
+                        val unpackedBmp = remember(ext.id, ext.amoSlug, ext.name) {
+                            if (nativeUi?.iconBitmap == null) {
+                                ZenUnpackedExtensionStore.loadIconBitmap(context, ext.id, ext.amoSlug, ext.name)
+                            } else null
+                        }
                         ClintExtensionCard(
                             extension = ext,
+                            iconBitmap = nativeUi?.iconBitmap ?: unpackedBmp,
+                            badgeText = nativeUi?.badgeText,
+                            badgeBgColor = nativeUi?.badgeBackgroundColor?.let { Color(it) },
                             isPinned = isPinned,
                             onToggle = { onToggleExtension(ext) },
                             onTogglePin = { onTogglePinExtension(ext) },
@@ -349,7 +400,9 @@ private fun ClintStyleHeroCard(
     onCount: Int,
     offCount: Int,
     onGetAddons: () -> Unit,
+    onOpenChromeStore: () -> Unit,
     onPickFile: () -> Unit,
+    onLoadUnpacked: () -> Unit,
     onLink: () -> Unit
 ) {
     val primary = MaterialTheme.colorScheme.primary
@@ -365,7 +418,6 @@ private fun ClintStyleHeroCard(
             .background(Brush.linearGradient(darkGradient))
             .testTag("clint_extensions_hero_card")
     ) {
-        // Watermark puzzle icons (ClintGecko signature visual)
         Icon(
             imageVector = Icons.Filled.Extension,
             contentDescription = null,
@@ -395,14 +447,17 @@ private fun ClintStyleHeroCard(
                 .padding(22.dp)
         ) {
             Text(
-                text = "Firefox Add-ons",
+                text = "Mobile & Desktop Extensions",
                 color = Color.White,
-                fontSize = 26.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = if (onCount + offCount == 0) "Install Mobile Firefox Add-ons (.xpi) or userscripts (.user.js) from addons.mozilla.org"
-                else "$onCount active · $offCount disabled · Firefox Mobile Add-on engine ready",
+                text = if (onCount + offCount == 0) {
+                    "Install Firefox Mobile/Desktop add-ons (.xpi), Chrome Web Store (.crx), unpacked ZIP/folders, or .user.js scripts."
+                } else {
+                    "$onCount active · $offCount disabled · Native WebExtension & MV3 bridge ready"
+                },
                 color = Color.White.copy(alpha = 0.85f),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
@@ -417,15 +472,27 @@ private fun ClintStyleHeroCard(
             ) {
                 HeroActionButton(
                     icon = Icons.Filled.Storefront,
-                    label = "Get Add-ons",
+                    label = "Firefox Add-ons",
                     onClick = onGetAddons,
                     modifier = Modifier.testTag("hero_get_addons_btn")
                 )
                 HeroActionButton(
+                    icon = Icons.Filled.Storefront,
+                    label = "Chrome Store",
+                    onClick = onOpenChromeStore,
+                    modifier = Modifier.testTag("hero_chrome_store_btn")
+                )
+                HeroActionButton(
                     icon = Icons.Filled.Folder,
-                    label = "Install .XPI File",
+                    label = "Install .XPI / .CRX / .ZIP",
                     onClick = onPickFile,
                     modifier = Modifier.testTag("hero_install_file_btn")
+                )
+                HeroActionButton(
+                    icon = Icons.Filled.Folder,
+                    label = "Load Unpacked",
+                    onClick = onLoadUnpacked,
+                    modifier = Modifier.testTag("hero_load_unpacked_btn")
                 )
                 HeroActionButton(
                     icon = Icons.Filled.Link,
@@ -433,6 +500,123 @@ private fun ClintStyleHeroCard(
                     onClick = onLink,
                     modifier = Modifier.testTag("hero_install_link_btn")
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UniversalExtensionStoresStrip(
+    installedExtensions: List<FirefoxExtensionEntity>,
+    onOpenStoreUrl: (String) -> Unit,
+    onInstallRecommended: (slug: String, name: String) -> Unit
+) {
+    val storeChips = remember {
+        listOf(
+            "AMO Android" to "https://addons.mozilla.org/en-US/android/",
+            "AMO Desktop" to "https://addons.mozilla.org/en-US/firefox/",
+            "Chrome Web Store" to "https://chromewebstore.google.com/",
+            "GreasyFork" to "https://greasyfork.org/en/scripts"
+        )
+    }
+    val featured = remember {
+        listOf(
+            Triple("ublock-origin", "uBlock Origin", "Ad & tracker shield"),
+            Triple("darkreader", "Dark Reader", "Dark mode everywhere"),
+            Triple("sponsorblock", "SponsorBlock", "Skip video sponsors"),
+            Triple("violentmonkey", "Violentmonkey", "Desktop/mobile userscripts")
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            storeChips.forEach { (label, url) ->
+                Surface(
+                    onClick = { onOpenStoreUrl(url) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        val unadded = remember(installedExtensions) {
+            featured.filter { (slug, _, _) ->
+                installedExtensions.none {
+                    it.amoSlug.equals(slug, ignoreCase = true) ||
+                        it.id.contains(slug.replace("-", "_"), ignoreCase = true)
+                }
+            }
+        }
+        if (unadded.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                unadded.forEach { (slug, title, subtitle) ->
+                    Surface(
+                        onClick = { onInstallRecommended(slug, title) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Install $title",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -514,12 +698,27 @@ private fun ClintFilterPill(
     }
 }
 
+private fun resolveClintNativeUi(
+    extension: FirefoxExtensionEntity,
+    nativeStates: Map<String, ZenGeckoManager.NativeExtensionActionUi>
+): ZenGeckoManager.NativeExtensionActionUi? {
+    val candidates = listOf(extension.amoSlug, extension.id, extension.name).filter { it.isNotBlank() }
+    for (c in candidates) {
+        nativeStates[c]?.let { return it }
+        ZenGeckoManager.getNativeActionUi(c)?.let { return it }
+    }
+    return null
+}
+
 /**
- * Extension Card matching ClintGecko's cards.
+ * Extension Card with live native/unpacked icons & badges.
  */
 @Composable
 private fun ClintExtensionCard(
     extension: FirefoxExtensionEntity,
+    iconBitmap: android.graphics.Bitmap? = null,
+    badgeText: String? = null,
+    badgeBgColor: Color? = null,
     isPinned: Boolean = false,
     onToggle: () -> Unit,
     onTogglePin: () -> Unit = {},
@@ -543,24 +742,56 @@ private fun ClintExtensionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Extension Icon Tile
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                Box(
                     modifier = Modifier
                         .size(46.dp)
                         .clickable { onOpenDetail() }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = when {
-                                extension.id.contains("ublock") || extension.id.contains("privacy") -> Icons.Filled.Shield
-                                extension.id.contains("dark") -> Icons.Filled.Settings
-                                else -> Icons.Filled.Extension
-                            },
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (iconBitmap != null) {
+                                Image(
+                                    bitmap = iconBitmap.asImageBitmap(),
+                                    contentDescription = extension.name,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when {
+                                        extension.id.contains("ublock") || extension.id.contains("privacy") -> Icons.Filled.Shield
+                                        extension.id.contains("dark") -> Icons.Filled.Settings
+                                        else -> Icons.Filled.Extension
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (!badgeText.isNullOrBlank() && extension.isEnabled) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = badgeBgColor ?: MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 3.dp, y = (-3).dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
 
@@ -865,13 +1096,13 @@ private fun ClintInstallLinkDialog(
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
-                    text = "Install Firefox Add-on",
+                    text = "Install Mobile or Desktop Extension",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Paste a Firefox Mobile Add-ons URL (addons.mozilla.org), .xpi link, or .user.js script.",
+                    text = "Paste any Firefox Mobile or Desktop URL (addons.mozilla.org), Chrome Web Store link or ID, .xpi/.crx/.zip file link, or .user.js script.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
@@ -880,7 +1111,7 @@ private fun ClintInstallLinkDialog(
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    placeholder = { Text("https://addons.mozilla.org/en-US/android/addon/...") },
+                    placeholder = { Text("https://addons.mozilla.org/... or chromewebstore.google.com/...") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("install_link_input"),
@@ -971,18 +1202,41 @@ private fun ClintExtensionDetailDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val detailContext = LocalContext.current
+                        val detailNativeStates by ZenGeckoManager.nativeActionStates.collectAsStateWithLifecycle()
+                        val detailNativeUi = remember(extension.id, extension.amoSlug, extension.name, detailNativeStates) {
+                            resolveClintNativeUi(extension, detailNativeStates)
+                        }
+                        val detailBmp = remember(extension.id, extension.amoSlug, extension.name) {
+                            detailNativeUi?.iconBitmap ?: ZenUnpackedExtensionStore.loadIconBitmap(
+                                detailContext,
+                                extension.id,
+                                extension.amoSlug,
+                                extension.name
+                            )
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,
                             modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.Extension,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                if (detailBmp != null) {
+                                    Image(
+                                        bitmap = detailBmp.asImageBitmap(),
+                                        contentDescription = extension.name,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Extension,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
                         Column {

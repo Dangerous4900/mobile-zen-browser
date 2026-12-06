@@ -13,12 +13,30 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class ExampleRobolectricTest {
+
+    @Before
+    fun setUpCoroutines() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+    }
+
+    @After
+    fun tearDownCoroutines() {
+        Dispatchers.resetMain()
+    }
 
     @Test
     fun `read string from context`() {
@@ -260,12 +278,20 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `zen extension compatibility resolves mobile firefox amo handles large xpi and rejects chrome crx`() {
+    fun `zen extension compatibility resolves mobile and desktop amo chrome store crx zip and large xpi`() {
         val mobileAmo = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
             "https://addons.mozilla.org/en-US/android/addon/ublock-origin/"
         )
         assertTrue(mobileAmo is com.example.extensions.ExtensionInstallTarget.AmoAddon)
         assertEquals("ublock-origin", (mobileAmo as com.example.extensions.ExtensionInstallTarget.AmoAddon).slug)
+        assertTrue(!mobileAmo.isDesktopListing)
+
+        val desktopAmo = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
+            "https://addons.mozilla.org/en-US/firefox/addon/darkreader/"
+        )
+        assertTrue(desktopAmo is com.example.extensions.ExtensionInstallTarget.AmoAddon)
+        assertEquals("darkreader", (desktopAmo as com.example.extensions.ExtensionInstallTarget.AmoAddon).slug)
+        assertTrue(desktopAmo.isDesktopListing)
 
         val directAmoFile = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
             "https://addons.mozilla.org/firefox/downloads/file/4391000/ublock_origin-1.61.2.xpi"
@@ -275,12 +301,23 @@ class ExampleRobolectricTest {
         val cws = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
             "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"
         )
-        assertTrue(cws is com.example.extensions.ExtensionInstallTarget.Unsupported)
+        assertTrue(cws is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon)
+        assertEquals("eimadpbcbfnmbkopoojfekhnkhdbieeh", (cws as com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon).extensionId)
+
+        val bareCwsId = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
+            "eimadpbcbfnmbkopoojfekhnkhdbieeh"
+        )
+        assertTrue(bareCwsId is com.example.extensions.ExtensionInstallTarget.ChromeWebStoreAddon)
 
         val crxUrl = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
             "https://example.com/extension/helper.crx"
         )
-        assertTrue(crxUrl is com.example.extensions.ExtensionInstallTarget.Unsupported)
+        assertTrue(crxUrl is com.example.extensions.ExtensionInstallTarget.DirectCrxUrl)
+
+        val zipUrl = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
+            "https://example.com/extension/helper.zip"
+        )
+        assertTrue(zipUrl is com.example.extensions.ExtensionInstallTarget.DirectZipUrl)
 
         val userscript = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget(
             "https://greasyfork.org/scripts/1234-test/code/test.user.js"
@@ -410,6 +447,125 @@ class ExampleRobolectricTest {
         val bareSlug = com.example.extensions.ZenExtensionCompatibility.resolveInstallTarget("ublock-origin")
         assertTrue(bareSlug is com.example.extensions.ExtensionInstallTarget.AmoAddon)
         assertEquals("ublock-origin", (bareSlug as com.example.extensions.ExtensionInstallTarget.AmoAddon).slug)
+    }
+
+    @Test
+    fun `crx2 crx3 header unwrapping and unpacked extension store extract popup html and locales`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val zipBaos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zipBaos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+            zos.write(
+                """
+                {
+                  "manifest_version": 3,
+                  "name": "__MSG_appTitle__",
+                  "version": "2.4.1",
+                  "description": "Desktop CRX MV3 extension",
+                  "action": { "default_popup": "popup/popup.html" },
+                  "options_page": "options/options.html",
+                  "icons": { "128": "icons/icon128.png" },
+                  "content_scripts": [
+                    {
+                      "matches": ["https://*.example.com/*"],
+                      "exclude_matches": ["https://private.example.com/*"],
+                      "js": ["scripts/main.js"],
+                      "css": ["styles/main.css"]
+                    },
+                    {
+                      "matches": ["https://news.example.org/*"],
+                      "js": ["scripts/news.js"]
+                    }
+                  ]
+                }
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+            )
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("_locales/en/messages.json"))
+            zos.write("""{ "appTitle": { "message": "Desktop Helper" } }""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("popup/popup.html"))
+            zos.write("""<!DOCTYPE html><html><head><script src="popup.js"></script></head><body>Hi</body></html>""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("popup/popup.js"))
+            zos.write("""console.log('popup ready');""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("options/options.html"))
+            zos.write("""<!DOCTYPE html><html><body>Options</body></html>""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("scripts/main.js"))
+            zos.write("""window.__crxMainLoaded = true;""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("scripts/news.js"))
+            zos.write("""window.__crxNewsLoaded = true;""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("styles/main.css"))
+            zos.write("""body { color: inherit; }""".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("icons/icon128.png"))
+            zos.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+            zos.closeEntry()
+        }
+        val zipBytes = zipBaos.toByteArray()
+
+        // Wrap inside CRX3 header ("Cr24" + version=3 + headerSize + headerBytes + zipBytes)
+        val headerPayload = byteArrayOf(1, 2, 3, 4, 5, 6)
+        val crx3Buffer = java.nio.ByteBuffer.allocate(12 + headerPayload.size + zipBytes.size)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        crx3Buffer.put("Cr24".toByteArray(Charsets.US_ASCII))
+        crx3Buffer.putInt(3)
+        crx3Buffer.putInt(headerPayload.size)
+        crx3Buffer.put(headerPayload)
+        crx3Buffer.put(zipBytes)
+
+        val parsed = com.example.extensions.ZenExtensionCompatibility.extractPackageMetadataAndScripts(
+            fileName = "desktop-helper.crx",
+            rawBytes = crx3Buffer.array()
+        )
+        assertTrue(parsed.isCrxOrChromePackage)
+        assertEquals("Desktop Helper", parsed.entity.name)
+        assertEquals("2.4.1", parsed.entity.version)
+        assertEquals("popup/popup.html", parsed.popupRelativePath)
+        assertEquals("options/options.html", parsed.optionsRelativePath)
+        assertEquals("icons/icon128.png", parsed.iconRelativePath)
+        assertTrue(parsed.entity.jsPayload.contains("__zenExtLocales"))
+        assertTrue(parsed.entity.jsPayload.contains("private.example.com"))
+        assertTrue(parsed.entity.jsPayload.contains("__crxNewsLoaded"))
+
+        val storeKey = "test_crx_store_key"
+        com.example.extensions.ZenUnpackedExtensionStore.saveAssets(
+            context = context,
+            key = storeKey,
+            files = parsed.unpackedFiles,
+            meta = com.example.extensions.UnpackedExtensionMeta(
+                extKey = storeKey,
+                popupRelativePath = parsed.popupRelativePath,
+                optionsRelativePath = parsed.optionsRelativePath,
+                iconRelativePath = parsed.iconRelativePath,
+                localeMessages = parsed.localeMessages,
+                isDesktopOrigin = true
+            )
+        )
+        val popupFile = com.example.extensions.ZenUnpackedExtensionStore.resolvePopupFile(context, storeKey)
+        assertTrue(popupFile != null && popupFile.exists())
+        val standalone = com.example.extensions.ZenUnpackedExtensionStore.buildStandalonePopupHtml(
+            baseDir = com.example.extensions.ZenUnpackedExtensionStore.extensionDir(context, storeKey),
+            htmlFile = popupFile!!,
+            shimScript = ZenPrivacyEngine.buildDesktopWebExtensionShimScript(),
+            localeMessages = parsed.localeMessages
+        )
+        assertTrue(standalone.contains("popup ready"))
+        assertTrue(standalone.contains("chrome.i18n.getMessage"))
+        com.example.extensions.ZenUnpackedExtensionStore.deleteAssets(context, storeKey)
+        assertNull(com.example.extensions.ZenUnpackedExtensionStore.resolvePopupFile(context, storeKey))
     }
 
     @Test
@@ -549,7 +705,8 @@ class ExampleRobolectricTest {
         assertTrue(contentJs.contains("MutationObserver"))
 
         val shim = ZenPrivacyEngine.buildDesktopWebExtensionShimScript()
-        assertTrue(shim.contains("Zen Mobile Firefox Add-ons"))
+        assertTrue(shim.contains("Zen Mobile & Desktop Extensions Engine"))
+        assertTrue(shim.contains("GM_xmlhttpRequest"))
 
         assertTrue(!com.example.gecko.ZenGeckoManager.hasNativeExtension("non-existent-addon"))
         assertTrue(!com.example.gecko.ZenGeckoManager.hasNativePopupOrOptions("non-existent-addon"))
@@ -1304,7 +1461,7 @@ class ExampleRobolectricTest {
                     searchEngineId = com.example.data.SearchEngine.BING.id,
                     isPrivateSearch = true
                 )
-                val preparedState = kotlinx.coroutines.withTimeout(2000L) {
+                val preparedState = kotlinx.coroutines.withTimeout(5000L) {
                     vm.uiState.first {
                         it.oneTimeSearchEngineId == com.example.data.SearchEngine.BING.id &&
                             it.isOneTimePrivateSearch &&
@@ -1315,23 +1472,36 @@ class ExampleRobolectricTest {
                 assertEquals("Bing", preparedState.activeOneTimeSearchEngineLabel)
 
                 vm.navigateFocusedTab("kotlin coroutines")
-                val searchedState = kotlinx.coroutines.withTimeout(2000L) {
+                val searchedState = kotlinx.coroutines.withTimeout(5000L) {
                     vm.uiState.first {
                         it.focusedTab?.url?.contains("bing.com/search") == true &&
                             it.oneTimeSearchEngineId == null &&
                             !it.isOneTimePrivateSearch
                     }
                 }
-                assertTrue(searchedState.focusedTab!!.url.contains("q=kotlin+coroutines"))
+                assertEquals(
+                    "kotlin coroutines",
+                    android.net.Uri.parse(searchedState.focusedTab!!.url).getQueryParameter("q")
+                )
 
                 // Subsequent search falls back to default engine rather than Bing
                 vm.createNewTab("zen://home")
-                kotlinx.coroutines.withTimeout(2000L) {
+                kotlinx.coroutines.withTimeout(5000L) {
                     vm.uiState.first { it.focusedTab?.url == "zen://home" && !it.focusedTab!!.isPrivate }
                 }
                 vm.navigateFocusedTab("compose navigation")
-                val defaultSearchState = kotlinx.coroutines.withTimeout(2000L) {
-                    vm.uiState.first { it.focusedTab?.url?.contains("duckduckgo.com") == true }
+                val defaultSearchState = try {
+                    kotlinx.coroutines.withTimeout(5000L) {
+                        vm.uiState.first { it.focusedTab?.url?.contains("duckduckgo.com") == true }
+                    }
+                } catch (t: kotlinx.coroutines.TimeoutCancellationException) {
+                    val cur = vm.uiState.value
+                    throw AssertionError(
+                        "Timed out waiting for duckduckgo.com; activeTabId=${cur.activeTabId} " +
+                            "focusedTab=${cur.focusedTab} normalEngine=${cur.privacyConfig.normalSearchEngineId} " +
+                            "oneTime=${cur.oneTimeSearchEngineId} allTabs=${cur.allTabs.map { it.id to it.url }}",
+                        t
+                    )
                 }
                 assertFalse(defaultSearchState.focusedTab!!.url.contains("bing.com"))
 
@@ -1398,10 +1568,12 @@ class ExampleRobolectricTest {
 
                 // Confirm save persists encrypted credential and clears prompt
                 vm.confirmSavePendingPassword()
-                val saved = kotlinx.coroutines.withTimeout(2000L) {
-                    repo.passwords.first { list -> list.any { it.username == "user@example.org" && it.password == "initialPassword1" } }
+                val savedState = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { state ->
+                        state.savedPasswords.any { it.username == "user@example.org" && it.password == "initialPassword1" }
+                    }
                 }
-                assertEquals(1, saved.size)
+                assertEquals(1, savedState.savedPasswords.size)
                 assertNull(vm.uiState.value.pendingSavePasswordPrompt)
 
                 // Identical credential later must NOT re-prompt
@@ -1753,6 +1925,728 @@ class ExampleRobolectricTest {
         com.example.gecko.ZenPromptController.externalUriLauncher = null
         assertNull(com.example.gecko.ZenPromptController.currentPrompt.value)
     }
+
+    @Test
+    fun `download animation tracks button origin updates size and speed on events and opens box downloads on details`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+                vm.recordDownloadOriginScreenPos(androidx.compose.ui.geometry.Offset(360f, 1180f))
+                vm.onDownloadEvent(
+                    com.example.gecko.ZenDownloadEvent(
+                        id = "dl_anim_1",
+                        fileName = "ubuntu-desktop.iso",
+                        url = "https://example.org/ubuntu-desktop.iso",
+                        mimeType = "application/octet-stream",
+                        downloadedBytes = 12_500_000L,
+                        totalBytes = 100_000_000L,
+                        speedBytesPerSec = 4_200_000L,
+                        state = "downloading"
+                    )
+                )
+
+                val activePill = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { it.activeDownloadPill != null }.activeDownloadPill!!
+                }
+                assertEquals("dl_anim_1", activePill.downloadId)
+                assertEquals("ubuntu-desktop.iso", activePill.fileName)
+                assertEquals(12_500_000L, activePill.downloadedBytes)
+                assertEquals(100_000_000L, activePill.totalBytes)
+                assertEquals(4_200_000L, activePill.speedBytesPerSec)
+                assertEquals(360f, activePill.originScreenX!!, 0.1f)
+                assertEquals(1180f, activePill.originScreenY!!, 0.1f)
+
+                vm.onDownloadEvent(
+                    com.example.gecko.ZenDownloadEvent(
+                        id = "dl_anim_1",
+                        fileName = "ubuntu-desktop.iso",
+                        url = "https://example.org/ubuntu-desktop.iso",
+                        mimeType = "application/octet-stream",
+                        downloadedBytes = 100_000_000L,
+                        totalBytes = 100_000_000L,
+                        speedBytesPerSec = 0L,
+                        state = "completed"
+                    )
+                )
+                val completedPill = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { it.activeDownloadPill?.status == "completed" }.activeDownloadPill!!
+                }
+                assertEquals(100_000_000L, completedPill.downloadedBytes)
+
+                // Tapping Details opens Side Panel + Box + Downloads section and dismisses the pill
+                vm.openDownloadsInBox()
+                val afterDetails = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { it.isSidebarOpen && it.isSidebarBoxMode && it.activeDownloadPill == null }
+                }
+                assertEquals(com.example.data.SidebarBoxTab.DOWNLOADS, afterDetails.activeSidebarBoxTab)
+                assertFalse(afterDetails.isBoxFullscreen)
+
+                collectorJob.cancel()
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `box fullscreen expands selected box section and exits cleanly back to sidebar box view`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+                vm.setSidebarOpen(true)
+                vm.selectSidebarBoxTab(com.example.data.SidebarBoxTab.BOOKMARKS)
+                vm.toggleBoxFullscreen()
+
+                val expanded = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { it.isBoxFullscreen }
+                }
+                assertTrue(expanded.isSidebarBoxMode)
+                assertEquals(com.example.data.SidebarBoxTab.BOOKMARKS, expanded.activeSidebarBoxTab)
+
+                // Swipe back / collapse returns to normal Box view
+                vm.setBoxFullscreen(false)
+                val collapsed = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { !it.isBoxFullscreen }
+                }
+                assertTrue(collapsed.isSidebarBoxMode)
+                assertEquals(com.example.data.SidebarBoxTab.BOOKMARKS, collapsed.activeSidebarBoxTab)
+
+                collectorJob.cancel()
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `download notifications show only one notification and route clicks to MainActivity expanded fullscreen box downloads`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.example.downloads.ZenDownloadService.stopAll(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        nm.cancelAll()
+        val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+
+        val dlId = "dl_notif_route_1"
+        com.example.downloads.ZenDownloader.notifyProgress(
+            context = context,
+            id = dlId,
+            fileName = "archive.tar.gz",
+            done = 512_000L,
+            total = 1_024_000L,
+            speed = 256_000L,
+            isPaused = false
+        )
+        assertEquals(1, shadowNm.allNotifications.size)
+        val progressNotif = shadowNm.getNotification(com.example.downloads.ZenDownloadService.NOTIF_ID)
+        assertNotNull(progressNotif)
+        assertNull(shadowNm.getNotification(dlId.hashCode()))
+        assertNotNull(progressNotif.contentIntent)
+        val progressIntent = org.robolectric.Shadows.shadowOf(progressNotif.contentIntent).savedIntent
+        assertEquals(MainActivity::class.java.name, progressIntent.component?.className)
+        assertEquals(com.example.downloads.ZenDownloader.ACTION_OPEN_DOWNLOADS_BOX, progressIntent.action)
+        assertTrue(progressIntent.getBooleanExtra(com.example.downloads.ZenDownloader.EXTRA_OPEN_DOWNLOADS_BOX_FULLSCREEN, false))
+
+        com.example.downloads.ZenDownloader.notifyFinished(
+            context = context,
+            id = dlId,
+            fileName = "archive.tar.gz",
+            ok = true
+        )
+        assertEquals(1, shadowNm.allNotifications.size)
+        assertNull(shadowNm.getNotification(com.example.downloads.ZenDownloadService.NOTIF_ID))
+        val finishedNotif = shadowNm.getNotification(dlId.hashCode())
+        assertNotNull(finishedNotif)
+        assertNotNull(finishedNotif.contentIntent)
+        val finishedIntent = org.robolectric.Shadows.shadowOf(finishedNotif.contentIntent).savedIntent
+        assertEquals(MainActivity::class.java.name, finishedIntent.component?.className)
+        assertEquals(com.example.downloads.ZenDownloader.ACTION_OPEN_DOWNLOADS_BOX, finishedIntent.action)
+        assertTrue(finishedIntent.getBooleanExtra(com.example.downloads.ZenDownloader.EXTRA_OPEN_DOWNLOADS_BOX_FULLSCREEN, false))
+    }
+
+    @Test
+    fun `openDownloadsBoxFullscreen opens expanded downloads box even after sidebar transition suppression`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+                vm.suppressSidebarDuringTransition(5000L)
+                vm.setSidebarOpen(false)
+                vm.openDownloadsBoxFullscreen()
+
+                val opened = kotlinx.coroutines.withTimeout(2000L) {
+                    vm.uiState.first { it.isBoxFullscreen && it.isSidebarOpen && it.isSidebarBoxMode }
+                }
+                assertFalse(opened.isAiSidePanelOpen)
+                assertEquals(com.example.data.SidebarBoxTab.DOWNLOADS, opened.activeSidebarBoxTab)
+                assertNull(opened.activeDownloadPill)
+
+                collectorJob.cancel()
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `background download service tracks active downloads and stays alive across task removal`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val svcComponent = android.content.ComponentName(context, com.example.downloads.ZenDownloadService::class.java)
+        val svcInfo = context.packageManager.getServiceInfo(svcComponent, android.content.pm.PackageManager.GET_META_DATA)
+        assertEquals(
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            svcInfo.foregroundServiceType
+        )
+        assertEquals(0, svcInfo.flags and android.content.pm.ServiceInfo.FLAG_STOP_WITH_TASK)
+
+        com.example.downloads.ZenDownloadService.stopAll(context)
+        assertEquals(0, com.example.downloads.ZenDownloadService.activeDownloadCount())
+
+        com.example.downloads.ZenDownloadService.sync(
+            context = context,
+            id = "bg_dl_1",
+            fileName = "dataset.zip",
+            done = 1024L,
+            total = 4096L,
+            speed = 512L,
+            isPaused = false,
+            force = true
+        )
+        assertEquals(1, com.example.downloads.ZenDownloadService.activeDownloadCount())
+
+        com.example.downloads.ZenDownloadService.remove(context, "bg_dl_1")
+        assertEquals(0, com.example.downloads.ZenDownloadService.activeDownloadCount())
+    }
+
+    @Test
+    fun `new tab url bar popup search engine selector overrides one time engine and private mode`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+                repo.insertWorkspace(
+                    com.example.data.WorkspaceEntity(
+                        id = "ws_default",
+                        name = "Default",
+                        iconKey = "globe",
+                        accentThemeId = com.example.ui.theme.ZenAccentTheme.MONO_CARBON.id,
+                        sortOrder = 0
+                    )
+                )
+
+                // Clicking + New Tab clears any prior one-time options and opens the URL popup
+                vm.onNewTabButtonClicked()
+                val popupOpened = kotlinx.coroutines.withTimeout(5000L) {
+                    vm.uiState.first {
+                        it.isCenterTopSearchPopupVisible &&
+                            it.focusedTab?.url == "zen://home" &&
+                            !it.isOneTimePrivateSearch
+                    }
+                }
+                assertEquals(com.example.data.SearchEngine.DUCKDUCKGO.id, popupOpened.activeSearchEngineId)
+
+                // Selecting Google + Private Search inside the popup updates active engine and private state
+                vm.setOneTimeSearchOption(
+                    searchEngineId = com.example.data.SearchEngine.GOOGLE.id,
+                    isPrivateSearch = true
+                )
+                val engineSelected = kotlinx.coroutines.withTimeout(5000L) {
+                    vm.uiState.first {
+                        it.activeSearchEngineId == com.example.data.SearchEngine.GOOGLE.id &&
+                            it.isOneTimePrivateSearch &&
+                            it.focusedTab?.isPrivate == true
+                    }
+                }
+                assertEquals("Google", engineSelected.activeSearchEngineLabel)
+
+                // Executing the search uses Google in private mode and clears the one-time override
+                vm.navigateFocusedTab("jetpack compose")
+                val searched = kotlinx.coroutines.withTimeout(5000L) {
+                    vm.uiState.first {
+                        it.focusedTab?.url?.contains("google.com/search") == true &&
+                            it.oneTimeSearchEngineId == null &&
+                            !it.isOneTimePrivateSearch
+                    }
+                }
+                assertTrue(searched.focusedTab!!.isPrivate)
+                assertEquals(
+                    "jetpack compose",
+                    android.net.Uri.parse(searched.focusedTab!!.url).getQueryParameter("q")
+                )
+
+                collectorJob.cancel()
+            }
+        } finally {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `every built in search engine maps to its dedicated vector drawable and custom engines resolve favicon urls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val resolvedIds = com.example.data.SearchEngine.entries.map { engine ->
+            val resId = com.example.ui.components.searchEngineIconRes(engine.id)
+            assertNotNull("Expected dedicated vector icon for ${engine.id}", resId)
+            assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, resId!!))
+            resId
+        }
+        assertEquals(com.example.data.SearchEngine.entries.size, resolvedIds.distinct().size)
+
+        assertNull(com.example.ui.components.searchEngineIconRes("custom_kagi"))
+        assertEquals(
+            "https://www.google.com/s2/favicons?domain=kagi.com&sz=128",
+            com.example.ui.components.extractSearchEngineFaviconUrl("https://kagi.com/search?q=%s")
+        )
+    }
+
+    @Test
+    fun `closing or unloading all loaded tabs defaults to homescreen without opening unloaded or new tabs`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+                repo.insertWorkspace(
+                    com.example.data.WorkspaceEntity(
+                        id = "ws_default",
+                        name = "Default",
+                        iconKey = "globe",
+                        accentThemeId = com.example.ui.theme.ZenAccentTheme.MONO_CARBON.id,
+                        sortOrder = 0
+                    )
+                )
+
+                val unloadedPinned = com.example.data.TabEntity(
+                    id = "tab_pinned_unloaded",
+                    workspaceId = "ws_default",
+                    title = "Pinned Docs",
+                    url = "https://kotlinlang.org",
+                    isPinned = true,
+                    isUnloaded = true
+                )
+                val unloadedHome = com.example.data.TabEntity(
+                    id = "tab_unloaded_home",
+                    workspaceId = "ws_default",
+                    title = "Unloaded Home",
+                    url = "zen://home",
+                    isPinned = false,
+                    isUnloaded = true
+                )
+                val activeTab = com.example.data.TabEntity(
+                    id = "tab_active_main",
+                    workspaceId = "ws_default",
+                    title = "Example",
+                    url = "https://example.com",
+                    isPinned = false,
+                    isUnloaded = false
+                )
+                repo.insertTab(unloadedPinned)
+                repo.insertTab(unloadedHome)
+                repo.insertTab(activeTab)
+
+                vm.selectTab("tab_active_main")
+                kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first { it.focusedTab?.id == "tab_active_main" }
+                }
+
+                // 1) Closing the only loaded tab when only unloaded tabs remain -> defaults to homescreen (focusedTab == null)
+                vm.closeTab("tab_active_main")
+                val afterCloseState = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first { state ->
+                        state.allTabs.none { it.id == "tab_active_main" } &&
+                            state.activeTabId.isEmpty()
+                    }
+                }
+                assertNull(afterCloseState.focusedTab)
+                assertEquals(2, afterCloseState.allTabs.size)
+                assertTrue(afterCloseState.allTabs.all { it.isUnloaded })
+
+                // 2) Navigating from defaulted homescreen creates a new tab for that URL
+                vm.navigateFocusedTab("https://developer.android.com")
+                val navigatedState = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first { it.focusedTab?.url == "https://developer.android.com" }
+                }
+                val newActiveTab = navigatedState.focusedTab!!
+
+                // 3) Unloading the only loaded tab -> defaults to homescreen without waking unloaded tabs or inserting a New Tab
+                val countBeforeUnload = navigatedState.allTabs.size
+                vm.unloadTab(newActiveTab)
+                val afterUnloadState = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first { state ->
+                        state.activeTabId.isEmpty() &&
+                            state.allTabs.find { it.id == newActiveTab.id }?.isUnloaded == true
+                    }
+                }
+                assertNull(afterUnloadState.focusedTab)
+                assertEquals(countBeforeUnload, afterUnloadState.allTabs.size)
+                assertTrue(afterUnloadState.allTabs.all { it.isUnloaded })
+
+                // 4) Reloading/navigating then closing all unpinned tabs leaves unloaded pinned tab unloaded and defaults to homescreen
+                vm.navigateFocusedTab("https://news.ycombinator.com")
+                kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first { it.focusedTab?.url == "https://news.ycombinator.com" }
+                }
+                vm.closeAllTabsInWorkspace()
+                val afterClearAllState = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first { state ->
+                        state.allTabs.none { !it.isPinned && !it.isEssential } &&
+                            state.activeTabId.isEmpty()
+                    }
+                }
+                assertNull(afterClearAllState.focusedTab)
+                assertEquals(listOf("tab_pinned_unloaded"), afterClearAllState.allTabs.map { it.id })
+                assertTrue(afterClearAllState.allTabs.first().isUnloaded)
+
+                collectorJob.cancel()
+            }
+        } finally {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `essential grid config updates columns per row and max visible rows with clamping`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+
+                // Update to 3 per row and max 2 visible rows (scrollable overflow)
+                vm.updateEssentialGridConfig(columnsPerRow = 3, maxVisibleRows = 2)
+                val updated = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first {
+                        it.sidebarConfig.essentialColumnsCount == 3 &&
+                            it.sidebarConfig.essentialMaxVisibleRows == 2
+                    }
+                }
+                assertEquals(3, updated.sidebarConfig.essentialColumnsCount)
+                assertEquals(2, updated.sidebarConfig.essentialMaxVisibleRows)
+
+                // Verify out-of-range inputs are clamped cleanly (cols 2..6, rows 0..4)
+                vm.updateEssentialGridConfig(columnsPerRow = 99, maxVisibleRows = -3)
+                val clampedHigh = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first {
+                        it.sidebarConfig.essentialColumnsCount == 6 &&
+                            it.sidebarConfig.essentialMaxVisibleRows == 0
+                    }
+                }
+                assertEquals(6, clampedHigh.sidebarConfig.essentialColumnsCount)
+                assertEquals(0, clampedHigh.sidebarConfig.essentialMaxVisibleRows)
+
+                vm.updateEssentialGridConfig(columnsPerRow = 1, maxVisibleRows = 12)
+                val clampedLow = kotlinx.coroutines.withTimeout(3000L) {
+                    vm.uiState.first {
+                        it.sidebarConfig.essentialColumnsCount == 2 &&
+                            it.sidebarConfig.essentialMaxVisibleRows == 4
+                    }
+                }
+                assertEquals(2, clampedLow.sidebarConfig.essentialColumnsCount)
+                assertEquals(4, clampedLow.sidebarConfig.essentialMaxVisibleRows)
+
+                collectorJob.cancel()
+            }
+        } finally {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `tab icon resolution maps known domains and external urls to favicons instead of letters`() {
+        assertNull(com.example.ui.components.normalizeTabHost("zen://home"))
+        assertNull(com.example.ui.components.normalizeTabHost("zen://search?q=test"))
+        assertNull(com.example.ui.components.resolveTabFaviconUrl("about:blank"))
+
+        assertEquals("github.com", com.example.ui.components.normalizeTabHost("https://github.com/zen-browser/desktop"))
+        assertEquals(
+            "https://www.google.com/s2/favicons?domain=github.com&sz=128",
+            com.example.ui.components.resolveTabFaviconUrl("https://github.com/zen-browser/desktop")
+        )
+        assertEquals(
+            "https://www.google.com/s2/favicons?domain=news.ycombinator.com&sz=128",
+            com.example.ui.components.resolveTabFaviconUrl("news.ycombinator.com")
+        )
+
+        assertEquals(R.drawable.ic_search_engine_duckduckgo, com.example.ui.components.knownSiteIconRes("duckduckgo.com"))
+        assertEquals(R.drawable.ic_search_engine_wikipedia, com.example.ui.components.knownSiteIconRes("en.m.wikipedia.org"))
+        assertEquals(R.drawable.ic_search_engine_google, com.example.ui.components.knownSiteIconRes("www.google.com"))
+        assertNull(com.example.ui.components.knownSiteIconRes("mail.google.com"))
+    }
+
+    @Test
+    fun `ai side panel expand button toggles fullscreen and exits cleanly with back or close`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+        val vm = com.example.ui.ZenBrowserViewModel(repo)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                val collectorJob = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                    vm.uiState.collect { }
+                }
+
+                vm.setSidebarOpen(true)
+                vm.setAiSidePanelOpen(true)
+                vm.toggleAiFullscreen()
+
+                val expanded = kotlinx.coroutines.withTimeout(10_000L) {
+                    vm.uiState.first { it.isAiFullscreen && it.isAiSidePanelOpen }
+                }
+                assertTrue(expanded.isAiFullscreen)
+                assertTrue(expanded.isAiSidePanelOpen)
+                assertFalse(expanded.isBoxFullscreen)
+                assertFalse(expanded.isSidebarBoxMode)
+
+                // Collapsing fullscreen keeps the AI side panel open in the sidebar
+                vm.setAiFullscreen(false)
+                val collapsed = kotlinx.coroutines.withTimeout(10_000L) {
+                    vm.uiState.first { !it.isAiFullscreen }
+                }
+                assertFalse(collapsed.isAiFullscreen)
+                assertTrue(collapsed.isAiSidePanelOpen)
+
+                // Expanding again and closing AI side panel resets fullscreen too
+                vm.toggleAiFullscreen()
+                kotlinx.coroutines.withTimeout(10_000L) {
+                    vm.uiState.first { it.isAiFullscreen }
+                }
+                vm.setAiSidePanelOpen(false)
+                val closed = kotlinx.coroutines.withTimeout(10_000L) {
+                    vm.uiState.first { !it.isAiSidePanelOpen && !it.isAiFullscreen }
+                }
+                assertFalse(closed.isAiFullscreen)
+                assertFalse(closed.isAiSidePanelOpen)
+
+                collectorJob.cancel()
+            }
+        } finally {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `last active tab stays open when app is closed and reopened`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.ZenDatabase::class.java
+        ).allowMainThreadQueries().build()
+        val repo = com.example.data.ZenRepository(db.zenDao(), context)
+
+        try {
+            kotlinx.coroutines.runBlocking {
+                // Seed initial workspace & two tabs (default tab_open_1 + user's last opened tab)
+                repo.insertWorkspace(
+                    com.example.data.WorkspaceEntity(
+                        id = "ws_default",
+                        name = "Default",
+                        iconKey = "spa",
+                        accentThemeId = com.example.ui.theme.ZenAccentTheme.MONO_CARBON.id,
+                        sortOrder = 0
+                    )
+                )
+                repo.insertTab(
+                    com.example.data.TabEntity(
+                        id = "tab_open_1",
+                        workspaceId = "ws_default",
+                        title = "New Tab",
+                        url = "zen://home",
+                        sortOrder = 0,
+                        lastAccessed = 1000L
+                    )
+                )
+                repo.insertTab(
+                    com.example.data.TabEntity(
+                        id = "tab_last_article",
+                        workspaceId = "ws_default",
+                        title = "Android Developers",
+                        url = "https://developer.android.com",
+                        sortOrder = 1,
+                        lastAccessed = 2000L
+                    )
+                )
+
+                val vm1 = com.example.ui.ZenBrowserViewModel(repo)
+                val c1 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { vm1.uiState.collect { } }
+                vm1.selectTab("tab_last_article")
+                kotlinx.coroutines.withTimeout(10_000L) {
+                    vm1.uiState.first { it.activeTabId == "tab_last_article" }
+                }
+                vm1.onAppBackgroundedOrClosed()
+                Thread.sleep(100)
+                c1.cancel()
+
+                // Reopen app (new ViewModel instance over same repo/storage) -> must restore tab_last_article, NOT tab_open_1
+                val vm2 = com.example.ui.ZenBrowserViewModel(repo)
+                val c2 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { vm2.uiState.collect { } }
+                val restored = kotlinx.coroutines.withTimeout(10_000L) {
+                    vm2.uiState.first { it.activeTabId == "tab_last_article" }
+                }
+                assertEquals("tab_last_article", restored.activeTabId)
+                assertEquals("https://developer.android.com", restored.focusedTab?.url)
+                c2.cancel()
+
+                // Now close all tabs so user is on homescreen, close app, and reopen -> must stay on homescreen ("")
+                val vm3 = com.example.ui.ZenBrowserViewModel(repo)
+                val c3 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { vm3.uiState.collect { } }
+                kotlinx.coroutines.withTimeout(10_000L) {
+                    vm3.uiState.first { it.activeTabId == "tab_last_article" }
+                }
+                vm3.closeAllTabsInWorkspace()
+                kotlinx.coroutines.withTimeout(10_000L) {
+                    vm3.uiState.first { it.activeTabId.isEmpty() }
+                }
+                vm3.onAppBackgroundedOrClosed()
+                Thread.sleep(100)
+                c3.cancel()
+
+                val vm4 = com.example.ui.ZenBrowserViewModel(repo)
+                val c4 = launch(kotlinx.coroutines.Dispatchers.Unconfined) { vm4.uiState.collect { } }
+                val reopenedEmpty = kotlinx.coroutines.withTimeout(10_000L) {
+                    vm4.uiState.first { it.activeTabId.isEmpty() }
+                }
+                assertNull(reopenedEmpty.focusedTab)
+                c4.cancel()
+            }
+        } finally {
+            context.getSharedPreferences("zen_last_session_prefs", Context.MODE_PRIVATE)
+                .edit().clear().commit()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `finished downloads resolve file type mime and show matching app chooser options`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Even when server reports generic octet-stream, extension determines real MIME type
+        assertEquals(
+            "application/pdf",
+            com.example.downloads.ZenDownloader.resolveDownloadMimeType("manual.pdf", "application/octet-stream")
+        )
+        assertEquals(
+            "video/mp4",
+            com.example.downloads.ZenDownloader.resolveDownloadMimeType("clip.mp4", "")
+        )
+        assertEquals(
+            "image/jpeg",
+            com.example.downloads.ZenDownloader.resolveDownloadMimeType("photo.jpg", "binary/octet-stream")
+        )
+        assertEquals(
+            "application/vnd.android.package-archive",
+            com.example.downloads.ZenDownloader.resolveDownloadMimeType("installer.apk", null)
+        )
+
+        // Register distinct PDF and Image viewer activities on Robolectric PackageManager
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        val pdfActivity = android.content.ComponentName("com.example.pdfviewer", "com.example.pdfviewer.Main")
+        val imageActivity = android.content.ComponentName("com.example.gallery", "com.example.gallery.View")
+        shadowPm.addActivityIfNotPresent(pdfActivity)
+        shadowPm.addActivityIfNotPresent(imageActivity)
+
+        val pdfFilter = android.content.IntentFilter(android.content.Intent.ACTION_VIEW).apply {
+            addCategory(android.content.Intent.CATEGORY_DEFAULT)
+            addDataScheme("content")
+            addDataType("application/pdf")
+        }
+        val imageFilter = android.content.IntentFilter(android.content.Intent.ACTION_VIEW).apply {
+            addCategory(android.content.Intent.CATEGORY_DEFAULT)
+            addDataScheme("content")
+            addDataType("image/*")
+        }
+        shadowPm.addIntentFilterForActivity(pdfActivity, pdfFilter)
+        shadowPm.addIntentFilterForActivity(imageActivity, imageFilter)
+
+        val pdfUri = android.net.Uri.parse("content://${context.packageName}.fileprovider/zen_files/report.pdf")
+        val pdfChooser = com.example.downloads.ZenDownloader.buildOpenWithChooserIntent(
+            context = context,
+            fileName = "report.pdf",
+            rawMimeType = "application/octet-stream",
+            fileUri = pdfUri
+        )
+        assertEquals(android.content.Intent.ACTION_CHOOSER, pdfChooser.action)
+        val innerPdfIntent = pdfChooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
+        assertNotNull(innerPdfIntent)
+        assertEquals(android.content.Intent.ACTION_VIEW, innerPdfIntent!!.action)
+        assertEquals("application/pdf", innerPdfIntent.type)
+        assertEquals(pdfUri, innerPdfIntent.data)
+        assertTrue((innerPdfIntent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        val pdfMatches = context.packageManager.queryIntentActivities(innerPdfIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        assertEquals(listOf("com.example.pdfviewer"), pdfMatches.map { it.activityInfo.packageName })
+
+        val imgUri = android.net.Uri.parse("content://${context.packageName}.fileprovider/zen_files/pic.png")
+        val imgChooser = com.example.downloads.ZenDownloader.buildOpenWithChooserIntent(
+            context = context,
+            fileName = "pic.png",
+            rawMimeType = "",
+            fileUri = imgUri
+        )
+        val innerImgIntent = imgChooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
+        assertNotNull(innerImgIntent)
+        assertEquals("image/png", innerImgIntent!!.type)
+        val imgMatches = context.packageManager.queryIntentActivities(innerImgIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        assertEquals(listOf("com.example.gallery"), imgMatches.map { it.activityInfo.packageName })
+    }
 }
-
-

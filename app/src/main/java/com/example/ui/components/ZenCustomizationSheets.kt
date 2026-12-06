@@ -297,6 +297,7 @@ fun SidebarCustomizationStudioSheet(
         borderGlow: Boolean?,
         glassIntensity: Float?
     ) -> Unit,
+    onUpdateEssentialGrid: (columnsPerRow: Int?, maxVisibleRows: Int?) -> Unit = { _, _ -> },
     onMoveSection: (SidebarSectionType, Int) -> Unit,
     onUpdateWorkspaceTheme: (WorkspaceEntity, String) -> Unit = { _, _ -> },
     onUpdateOpenLinksInGlanceAutomatically: (Boolean) -> Unit = {},
@@ -328,6 +329,8 @@ fun SidebarCustomizationStudioSheet(
     onUpdateReadingFont: (ReadingFont) -> Unit = {},
     onUpdateReadingFontSize: (Int) -> Unit = {},
     onDeleteSitePermission: (String) -> Unit = {},
+    onUpdateHomeScreenContent: (weather: Boolean?, news: Boolean?) -> Unit = { _, _ -> },
+    onResetEverythingToDefaults: () -> Unit = {},
     onResetDefaults: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -792,7 +795,7 @@ fun SidebarCustomizationStudioSheet(
                 }
             }
 
-            if (showCard(StudioSettingsCategory.SIDEBAR, "dock", "sidebar", "side panel", "left", "right", "width", "scale", "size", "essentials", "pinned", "sections", "minimal", "box", "ai")) {
+            if (showCard(StudioSettingsCategory.SIDEBAR, "dock", "sidebar", "side panel", "left", "right", "width", "scale", "size", "essentials", "grid", "columns", "rows", "scroll", "pinned", "sections", "minimal", "box", "ai")) {
                 item {
                     SectionCard(title = "SIDE PANEL • DOCK, WIDTH & SCALE") {
                         Text(
@@ -901,6 +904,14 @@ fun SidebarCustomizationStudioSheet(
                             onCheckedChange = { onToggleOption(null, it, null, null, null, null, null) },
                             testTag = "toggle_show_essentials"
                         )
+                        if (cfg.showEssentialGrid) {
+                            EssentialGridOptionsSection(
+                                columnsPerRow = cfg.essentialColumnsCount,
+                                maxVisibleRows = cfg.essentialMaxVisibleRows,
+                                onUpdateEssentialGrid = onUpdateEssentialGrid,
+                                tagPrefix = "studio_essential_grid"
+                            )
+                        }
                         SettingSwitchRow(
                             title = "Show Pinned Tabs",
                             subtitle = "Dedicated pinned tabs per workspace",
@@ -1089,6 +1100,22 @@ fun SidebarCustomizationStudioSheet(
                                 }
                             }
                         }
+
+                        SettingSwitchRow(
+                            title = "Show Weather on Start Page",
+                            subtitle = "Display local temperature and current forecast",
+                            checked = cfg.showHomeScreenWeather,
+                            onCheckedChange = { onUpdateHomeScreenContent(it, null) },
+                            testTag = "toggle_home_screen_weather_settings"
+                        )
+
+                        SettingSwitchRow(
+                            title = "Show News on Start Page",
+                            subtitle = "Display local and trending news headlines",
+                            checked = cfg.showHomeScreenNews,
+                            onCheckedChange = { onUpdateHomeScreenContent(null, it) },
+                            testTag = "toggle_home_screen_news_settings"
+                        )
 
                         OutlinedButton(
                             onClick = { onOpenSheet(ActiveModalSheet.START_PAGE_CUSTOMIZER) },
@@ -2379,6 +2406,54 @@ fun SidebarCustomizationStudioSheet(
                                 Text("Restore File", maxLines = 1)
                             }
                         }
+
+                        var showResetEverythingConfirmDialog by remember { mutableStateOf(false) }
+                        OutlinedButton(
+                            onClick = { showResetEverythingConfirmDialog = true },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFFEF4444)
+                            ),
+                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_reset_everything_defaults")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reset Everything to Defaults", maxLines = 1)
+                        }
+
+                        if (showResetEverythingConfirmDialog) {
+                            AlertDialog(
+                                onDismissRequest = { showResetEverythingConfirmDialog = false },
+                                title = { Text("Reset Everything to Defaults?", color = Color.White) },
+                                text = {
+                                    Text(
+                                        "This will reset all browser settings, tabs, history, and offline data to initial factory defaults. This action cannot be undone.",
+                                        color = Color(0xFFD4D4D8)
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            showResetEverythingConfirmDialog = false
+                                            onResetEverythingToDefaults()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                                    ) {
+                                        Text("Reset Everything", color = Color.White)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showResetEverythingConfirmDialog = false }) {
+                                        Text("Cancel", color = Color(0xFFA1A1AA))
+                                    }
+                                },
+                                containerColor = Color(0xFF18181B)
+                            )
+                        }
                     }
                 }
             }
@@ -2408,6 +2483,7 @@ fun SidebarLayoutEditorSheet(
         borderGlow: Boolean?,
         glassIntensity: Float?
     ) -> Unit,
+    onUpdateEssentialGrid: (columnsPerRow: Int?, maxVisibleRows: Int?) -> Unit = { _, _ -> },
     onMoveSection: (SidebarSectionType, Int) -> Unit,
     onToggleToolItem: (SidebarToolItem, Boolean) -> Unit,
     onMoveToolItem: (SidebarToolItem, Int) -> Unit,
@@ -2477,6 +2553,14 @@ fun SidebarLayoutEditorSheet(
                         onCheckedChange = { onToggleSidebarOption(null, it, null, null, null, null, null) },
                         testTag = "editor_toggle_essentials"
                     )
+                    if (cfg.showEssentialGrid) {
+                        EssentialGridOptionsSection(
+                            columnsPerRow = cfg.essentialColumnsCount,
+                            maxVisibleRows = cfg.essentialMaxVisibleRows,
+                            onUpdateEssentialGrid = onUpdateEssentialGrid,
+                            tagPrefix = "editor_essential_grid"
+                        )
+                    }
                     SettingSwitchRow(
                         title = "Pinned Tabs Section",
                         subtitle = "Dedicated pinned tabs per workspace",
@@ -2492,8 +2576,8 @@ fun SidebarLayoutEditorSheet(
                         testTag = "editor_toggle_workspaces_strip"
                     )
                     SettingSwitchRow(
-                        title = "Tab Favicons & Monograms",
-                        subtitle = "Display site badges next to tab titles",
+                        title = "Tab Icons",
+                        subtitle = "Display site icons next to tab titles",
                         checked = cfg.showTabFaviconBadges,
                         onCheckedChange = { onToggleSidebarOption(null, null, null, null, it, null, null) },
                         testTag = "editor_toggle_favicons"
@@ -3951,6 +4035,81 @@ private fun FirefoxExtensionCard(
     }
 }
 
+@Composable
+private fun EssentialGridOptionsSection(
+    columnsPerRow: Int,
+    maxVisibleRows: Int,
+    onUpdateEssentialGrid: (columnsPerRow: Int?, maxVisibleRows: Int?) -> Unit,
+    tagPrefix: String
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+    ) {
+        Text(
+            text = "Essentials Per Row",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color(0xFFF4F4F6)
+        )
+        Text(
+            text = "Number of essential tab icons displayed side-by-side in each row",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xFFA1A1AA)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(2, 3, 4, 5, 6).forEach { count ->
+                FilterChip(
+                    selected = columnsPerRow == count,
+                    onClick = { onUpdateEssentialGrid(count, null) },
+                    label = { Text("$count", maxLines = 1) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("${tagPrefix}_cols_$count")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        Text(
+            text = "Max Visible Rows (Scrollable Grid)",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color(0xFFF4F4F6)
+        )
+        Text(
+            text = "Cap visible rows (e.g., 2 max); extra essentials appear below when scrolling the Essentials area",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xFFA1A1AA)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                0 to "All",
+                1 to "1",
+                2 to "2",
+                3 to "3",
+                4 to "4"
+            ).forEach { (rowsLimit, label) ->
+                FilterChip(
+                    selected = maxVisibleRows == rowsLimit,
+                    onClick = { onUpdateEssentialGrid(null, rowsLimit) },
+                    label = { Text(label, maxLines = 1) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("${tagPrefix}_rows_$rowsLimit")
+                )
+            }
+        }
+    }
+}
+
 /**
  * Sheet to Add & Remove Sites from the Sidebar Essentials Space
  */
@@ -3960,11 +4119,13 @@ fun EssentialsManagerSheet(
     uiState: ZenBrowserUiState,
     onDismiss: () -> Unit,
     onAddEssentialSite: (title: String, url: String) -> Unit,
-    onRemoveEssentialSite: (TabEntity) -> Unit
+    onRemoveEssentialSite: (TabEntity) -> Unit,
+    onUpdateEssentialGrid: (columnsPerRow: Int?, maxVisibleRows: Int?) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var siteTitle by remember { mutableStateOf("") }
     var siteUrl by remember { mutableStateOf("") }
+    val cfg = uiState.sidebarConfig
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -3986,10 +4147,21 @@ fun EssentialsManagerSheet(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Add or remove pinned sites in the top sidebar Essentials grid",
+                    text = "Add or remove pinned sites and customize the Essentials grid layout",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFA1A1AA)
                 )
+            }
+
+            item {
+                SectionCard(title = "ESSENTIALS GRID LAYOUT") {
+                    EssentialGridOptionsSection(
+                        columnsPerRow = cfg.essentialColumnsCount,
+                        maxVisibleRows = cfg.essentialMaxVisibleRows,
+                        onUpdateEssentialGrid = onUpdateEssentialGrid,
+                        tagPrefix = "manager_essential_grid"
+                    )
+                }
             }
 
             items(uiState.essentialTabs, key = { it.id }) { tab ->
@@ -4006,6 +4178,23 @@ fun EssentialsManagerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF1F1F24)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ZenTabFaviconIcon(
+                                url = tab.url,
+                                contentDescription = null,
+                                isPrivate = tab.isPrivate,
+                                size = 20.dp,
+                                tint = Color(0xFFD4D4D8),
+                                shape = RoundedCornerShape(5.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = tab.title,
@@ -4096,7 +4285,9 @@ fun StartPageCustomizerSheet(
         clearImage: Boolean,
         blurEnabled: Boolean?,
         blurRadius: Float?,
-        brightness: Float?
+        brightness: Float?,
+        showWeather: Boolean? = null,
+        showNews: Boolean? = null
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -4377,6 +4568,21 @@ fun StartPageCustomizerSheet(
                             valueRange = 0.05f..0.92f
                         )
                     } else {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SettingSwitchRow(
+                            title = "Show Weather on Start Page",
+                            subtitle = "Display local temperature and forecast",
+                            checked = cfg.showHomeScreenWeather,
+                            onCheckedChange = { onUpdateStartPage(null, null, null, null, null, null, null, false, null, null, null, it, null) },
+                            testTag = "toggle_home_screen_weather_customizer"
+                        )
+                        SettingSwitchRow(
+                            title = "Show News on Start Page",
+                            subtitle = "Display local and trending news headlines",
+                            checked = cfg.showHomeScreenNews,
+                            onCheckedChange = { onUpdateStartPage(null, null, null, null, null, null, null, false, null, null, null, null, it) },
+                            testTag = "toggle_home_screen_news_customizer"
+                        )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Tip: Long-press any shortcut on the Normal start page to edit or remove it, or tap '+' to add a new shortcut.",
@@ -4617,6 +4823,13 @@ fun SearchEngineSettingsSheet(
                             FilterChip(
                                 selected = priv.normalSearchEngineId == engine.id,
                                 onClick = { onSelectNormalEngine(engine.id) },
+                                leadingIcon = {
+                                    SearchEngineIcon(
+                                        engineId = engine.id,
+                                        engineLabel = engine.label,
+                                        size = 18.dp
+                                    )
+                                },
                                 label = { Text(engine.label) },
                                 modifier = Modifier.testTag("normal_engine_${engine.id}")
                             )
@@ -4625,6 +4838,14 @@ fun SearchEngineSettingsSheet(
                             FilterChip(
                                 selected = priv.normalSearchEngineId == custom.id,
                                 onClick = { onSelectNormalEngine(custom.id) },
+                                leadingIcon = {
+                                    SearchEngineIcon(
+                                        engineId = custom.id,
+                                        engineLabel = custom.name,
+                                        customSearchUrlTemplate = custom.searchUrlTemplate,
+                                        size = 18.dp
+                                    )
+                                },
                                 label = { Text(custom.name) }
                             )
                         }
@@ -4642,6 +4863,13 @@ fun SearchEngineSettingsSheet(
                             FilterChip(
                                 selected = priv.privateSearchEngineId == engine.id,
                                 onClick = { onSelectPrivateEngine(engine.id) },
+                                leadingIcon = {
+                                    SearchEngineIcon(
+                                        engineId = engine.id,
+                                        engineLabel = engine.label,
+                                        size = 18.dp
+                                    )
+                                },
                                 label = { Text(engine.label) },
                                 modifier = Modifier.testTag("private_engine_${engine.id}")
                             )
@@ -4650,6 +4878,14 @@ fun SearchEngineSettingsSheet(
                             FilterChip(
                                 selected = priv.privateSearchEngineId == custom.id,
                                 onClick = { onSelectPrivateEngine(custom.id) },
+                                leadingIcon = {
+                                    SearchEngineIcon(
+                                        engineId = custom.id,
+                                        engineLabel = custom.name,
+                                        customSearchUrlTemplate = custom.searchUrlTemplate,
+                                        size = 18.dp
+                                    )
+                                },
                                 label = { Text(custom.name) }
                             )
                         }

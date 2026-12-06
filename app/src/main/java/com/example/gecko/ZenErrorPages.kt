@@ -84,18 +84,34 @@ object ZenErrorPages {
         }
     }
 
+    data class TabLoadErrorState(
+        val failedUri: String,
+        val errorCode: Int,
+        val title: String,
+        val summary: String,
+        val errorCodeLabel: String,
+        val isCertificateError: Boolean
+    )
+
+    const val ERROR_SURFACE_MARKER = "zen-error-surface"
+
+    fun isErrorSurfaceUrl(url: String?): Boolean {
+        val u = url ?: return false
+        return u.startsWith("data:text/html", ignoreCase = true) &&
+            u.contains(ERROR_SURFACE_MARKER, ignoreCase = true)
+    }
+
     fun buildErrorDataUrl(uri: String?, error: WebRequestError?): String {
         val desc = describe(error)
         val safeUrl = escapeHtml(uri ?: "about:blank")
         val certIssuer = error?.certificate?.issuerX500Principal?.name?.let { escapeHtml(it) }.orEmpty()
-        val accent = if (desc.isCertificateError) "#F87171" else "#60A5FA"
-        val badgeBg = if (desc.isCertificateError) "rgba(248,113,113,0.14)" else "rgba(96,165,250,0.14)"
         val certHtml = if (certIssuer.isNotBlank()) {
             """<div class="meta"><strong>Issuer:</strong> $certIssuer</div>"""
         } else ""
 
         val html = """
             <!doctype html>
+            <!--$ERROR_SURFACE_MARKER-->
             <html>
             <head>
               <meta charset="utf-8"/>
@@ -110,54 +126,50 @@ object ZenErrorPages {
                   justify-content: center;
                   padding: 24px;
                   box-sizing: border-box;
-                  background: #0B0B0F;
-                  color: #F4F4F6;
-                  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                  background: #0A0A0A;
+                  color: #F2F2F2;
+                  font-family: ui-monospace, 'Courier New', monospace;
                 }
                 .card {
                   width: 100%;
                   max-width: 440px;
-                  background: #141419;
-                  border: 1px solid #27272F;
-                  border-radius: 20px;
-                  padding: 26px 22px;
-                  box-shadow: 0 20px 44px rgba(0,0,0,0.55);
+                  background: #121212;
+                  border: 2px solid #B5B5B5;
+                  padding: 24px 20px;
                 }
                 .badge {
                   display: inline-block;
                   font-size: 11px;
-                  font-weight: 600;
-                  letter-spacing: 0.05em;
-                  color: $accent;
-                  background: $badgeBg;
-                  border-radius: 999px;
-                  padding: 5px 11px;
+                  font-weight: 700;
+                  letter-spacing: 0.08em;
+                  color: #F2F2F2;
+                  border: 2px solid #F2F2F2;
+                  padding: 4px 10px;
                   margin-bottom: 14px;
                 }
                 h1 {
                   margin: 0 0 10px 0;
-                  font-size: 21px;
+                  font-size: 20px;
                   line-height: 1.3;
                 }
                 p {
                   margin: 0 0 14px 0;
-                  color: #A1A1AA;
-                  font-size: 14px;
+                  color: #B5B5B5;
+                  font-size: 13px;
                   line-height: 1.55;
                 }
                 .url {
-                  background: #0F0F14;
-                  border: 1px solid #23232B;
-                  border-radius: 10px;
+                  background: #0A0A0A;
+                  border: 1px solid #3A3A3A;
                   padding: 9px 12px;
                   font-family: monospace;
                   font-size: 12px;
-                  color: #D4D4D8;
+                  color: #8C8C8C;
                   word-break: break-all;
                   margin-bottom: 12px;
                 }
                 .meta {
-                  color: #A1A1AA;
+                  color: #B5B5B5;
                   font-size: 12px;
                   margin-bottom: 16px;
                   word-break: break-word;
@@ -169,20 +181,20 @@ object ZenErrorPages {
                 }
                 button {
                   flex: 1;
-                  border: none;
-                  border-radius: 12px;
+                  border: 2px solid #F2F2F2;
                   padding: 12px 16px;
-                  font-size: 14px;
-                  font-weight: 600;
+                  font-family: monospace;
+                  font-size: 13px;
+                  font-weight: 700;
                   cursor: pointer;
                 }
                 .primary {
-                  background: $accent;
-                  color: #09090B;
+                  background: #F2F2F2;
+                  color: #0A0A0A;
                 }
                 .secondary {
-                  background: #23232B;
-                  color: #F4F4F6;
+                  background: #121212;
+                  color: #F2F2F2;
                 }
               </style>
             </head>

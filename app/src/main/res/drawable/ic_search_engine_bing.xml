@@ -1,0 +1,21 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,0C18.627,0 24,5.373 24,12C24,18.627 18.627,24 12,24C5.373,24 0,18.627 0,12C0,5.373 5.373,0 12,0Z" />
+    <!-- Left vertical folded ribbon stem -->
+    <path
+        android:fillColor="#FF008373"
+        android:pathData="M7.6,4.2L11.0,5.8L11.0,15.4L7.6,17.3Z" />
+    <!-- Top-right wing fold -->
+    <path
+        android:fillColor="#FF25B7D3"
+        android:pathData="M11.6,9.4L17.4,11.8L16.3,14.7L11.6,12.7Z" />
+    <!-- Lower curled ribbon body -->
+    <path
+        android:fillColor="#FF0078D4"
+        android:pathData="M7.6,17.3L12.0,19.8L17.6,16.4L17.4,11.8L14.6,13.6L14.6,14.8L11.0,16.8L11.0,15.4Z" />
+</vector>
