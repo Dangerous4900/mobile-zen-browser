@@ -13,12 +13,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+
 private val Context.dataStore by preferencesDataStore(name = "zen_browser_settings")
 
 class ZenRepository(
     private val zenDao: ZenDao,
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val customDataStore: DataStore<Preferences>? = null
 ) {
+    private val activeDataStore: DataStore<Preferences>?
+        get() = customDataStore ?: context?.dataStore
     val workspaces: Flow<List<WorkspaceEntity>> = zenDao.getAllWorkspaces()
     val tabs: Flow<List<TabEntity>> = zenDao.getAllTabs()
     val mods: Flow<List<ZenModEntity>> = zenDao.getAllMods()
@@ -132,9 +138,10 @@ class ZenRepository(
         val BOTTOM_BAR_SWIPE_TAB_SWITCH = booleanPreferencesKey("bottom_bar_swipe_tab_switch")
         val SHOW_HOME_SCREEN_WEATHER = booleanPreferencesKey("show_home_screen_weather")
         val SHOW_HOME_SCREEN_NEWS = booleanPreferencesKey("show_home_screen_news")
+        val SHOW_BOTTOM_EXTENSIONS_BUTTON = booleanPreferencesKey("show_bottom_extensions_button")
     }
 
-    val sidebarConfigFlow: Flow<SidebarConfig>? = context?.dataStore?.data?.map { prefs ->
+    val sidebarConfigFlow: Flow<SidebarConfig>? = activeDataStore?.data?.map { prefs ->
         val orderString = prefs[Keys.SECTION_ORDER]
         val parsedOrder = if (!orderString.isNullOrBlank()) {
             val list = orderString.split(",").mapNotNull { id ->
@@ -269,11 +276,12 @@ class ZenRepository(
             sectionOrder = parsedOrder ?: SidebarConfig().sectionOrder,
             enabledSidebarTools = parsedTools ?: SidebarConfig().enabledSidebarTools,
             enabledTopToolbarTools = parsedTopTools ?: SidebarConfig().enabledTopToolbarTools,
+            showBottomExtensionsButton = prefs[Keys.SHOW_BOTTOM_EXTENSIONS_BUTTON] ?: false,
             pinnedExtensionIds = prefs[Keys.PINNED_EXTENSION_IDS]?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: setOf("ff_ublock_origin")
         )
     }
 
-    val privacyConfigFlow: Flow<PrivacyConfig>? = context?.dataStore?.data?.map { prefs ->
+    val privacyConfigFlow: Flow<PrivacyConfig>? = activeDataStore?.data?.map { prefs ->
         PrivacyConfig(
             blockTrackersAndAds = prefs[Keys.BLOCK_TRACKERS] ?: true,
             adBlockerLevel = prefs[Keys.AD_BLOCKER_LEVEL]?.let {
@@ -295,7 +303,7 @@ class ZenRepository(
     }
 
     suspend fun saveSidebarConfig(config: SidebarConfig) {
-        context?.dataStore?.edit { prefs ->
+        activeDataStore?.edit { prefs ->
             prefs[Keys.SIDEBAR_POSITION] = config.position.name
             prefs[Keys.SIDEBAR_WIDTH] = config.widthMode.name
             prefs[Keys.URL_BAR_POSITION] = config.urlBarPosition.name
@@ -373,6 +381,7 @@ class ZenRepository(
             prefs[Keys.SECTION_ORDER] = config.sectionOrder.joinToString(",") { it.id }
             prefs[Keys.ENABLED_SIDEBAR_TOOLS] = config.enabledSidebarTools.joinToString(",") { it.id }
             prefs[Keys.ENABLED_TOP_TOOLBAR_TOOLS] = config.enabledTopToolbarTools.joinToString(",") { it.id }
+            prefs[Keys.SHOW_BOTTOM_EXTENSIONS_BUTTON] = config.showBottomExtensionsButton
             prefs[Keys.PINNED_EXTENSION_IDS] = config.pinnedExtensionIds.joinToString(",")
         }
         syncDownloadLocationToPrefs(config.customDownloadLocationUri, config.customDownloadLocationLabel)
@@ -385,7 +394,7 @@ class ZenRepository(
     }
 
     suspend fun savePrivacyConfig(config: PrivacyConfig) {
-        context?.dataStore?.edit { prefs ->
+        activeDataStore?.edit { prefs ->
             prefs[Keys.BLOCK_TRACKERS] = config.blockTrackersAndAds
             prefs[Keys.AD_BLOCKER_LEVEL] = config.adBlockerLevel.name
             prefs[Keys.HTTPS_EVERYWHERE] = config.httpsEverywhere
@@ -422,7 +431,7 @@ class ZenRepository(
     suspend fun saveLastSessionState(workspaceId: String, tabId: String) {
         saveLastSessionStateImmediate(workspaceId, tabId)
         val now = System.currentTimeMillis()
-        context?.dataStore?.edit { prefs ->
+        activeDataStore?.edit { prefs ->
             if (workspaceId.isNotBlank()) prefs[Keys.LAST_ACTIVE_WORKSPACE_ID] = workspaceId
             prefs[Keys.LAST_ACTIVE_TAB_ID] = tabId
             prefs[Keys.LAST_SESSION_TIMESTAMP] = now
@@ -433,7 +442,7 @@ class ZenRepository(
         val sp = lastSessionPrefs
         val hasSavedInSp = sp?.getBoolean("has_saved_session", false) == true
         val spSavedAt = sp?.getLong("last_session_saved_at", 0L) ?: 0L
-        val prefs = context?.dataStore?.data?.first()
+        val prefs = activeDataStore?.data?.first()
         val dsTabId = prefs?.get(Keys.LAST_ACTIVE_TAB_ID)
         val dsWsId = prefs?.get(Keys.LAST_ACTIVE_WORKSPACE_ID)
         val dsSavedAt = prefs?.get(Keys.LAST_SESSION_TIMESTAMP) ?: 0L
@@ -1308,4 +1317,52 @@ class ZenRepository(
 
     suspend fun deleteSitePreference(domain: String) =
         zenDao.deleteSitePreference(domain.trim().lowercase())
+
+    suspend fun clearAllCustomSearchEngines() = zenDao.clearAllCustomSearchEngines()
+    suspend fun clearAllHomeShortcuts() = zenDao.clearAllHomeShortcuts()
+    suspend fun clearAllSitePermissions() = zenDao.clearAllSitePermissions()
+    suspend fun clearAllSitePreferences() = zenDao.clearAllSitePreferences()
+    suspend fun ensureDefaultWorkspaceExists() {
+        if (zenDao.getAllWorkspaces().first().isEmpty()) {
+            zenDao.insertWorkspace(
+                WorkspaceEntity(
+                    id = "ws_default",
+                    name = "Default",
+                    iconKey = "spa",
+                    accentThemeId = "carbon",
+                    sortOrder = 0,
+                    isPrivate = false
+                )
+            )
+        }
+    }
+
+    suspend fun resetAllDataToDefaults() {
+        zenDao.clearAllTabs()
+        zenDao.clearAllHistory()
+        zenDao.clearAllWorkspaces()
+        zenDao.clearAllOfflinePages()
+        zenDao.clearAllDownloads()
+        zenDao.clearAllPasswords()
+        zenDao.clearAllSitePermissions()
+        zenDao.clearAllSitePreferences()
+        zenDao.clearAllCustomSearchEngines()
+        zenDao.clearAllHomeShortcuts()
+        zenDao.clearAllMods()
+        zenDao.clearAllFirefoxExtensions()
+
+        activeDataStore?.edit { it.clear() }
+        lastSessionPrefs?.edit()?.clear()?.apply()
+        syncDownloadLocationToPrefs(
+            null,
+            com.example.downloads.ZenDownloader.DEFAULT_LOCATION_LABEL
+        )
+
+        seedDefaultsIfEmpty()
+        val defaultSidebar = SidebarConfig(hasCompletedTutorial = true)
+        val defaultPrivacy = PrivacyConfig()
+        saveSidebarConfig(defaultSidebar)
+        savePrivacyConfig(defaultPrivacy)
+        saveLastSessionState("ws_default", "tab_open_1")
+    }
 }

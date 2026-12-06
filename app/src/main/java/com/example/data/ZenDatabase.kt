@@ -74,6 +74,9 @@ interface ZenDao {
     @Update
     suspend fun updateMod(mod: ZenModEntity)
 
+    @Query("DELETE FROM zen_mods")
+    suspend fun clearAllMods()
+
     @Query("SELECT * FROM firefox_extensions ORDER BY isInstalled DESC, name ASC")
     fun getAllFirefoxExtensions(): Flow<List<FirefoxExtensionEntity>>
 
@@ -89,6 +92,9 @@ interface ZenDao {
     @Query("DELETE FROM firefox_extensions WHERE id = :extensionId")
     suspend fun deleteFirefoxExtension(extensionId: String)
 
+    @Query("DELETE FROM firefox_extensions")
+    suspend fun clearAllFirefoxExtensions()
+
     @Query("SELECT * FROM custom_search_engines ORDER BY name ASC")
     fun getAllCustomSearchEngines(): Flow<List<CustomSearchEngineEntity>>
 
@@ -97,6 +103,9 @@ interface ZenDao {
 
     @Query("DELETE FROM custom_search_engines WHERE id = :engineId")
     suspend fun deleteCustomSearchEngine(engineId: String)
+
+    @Query("DELETE FROM custom_search_engines")
+    suspend fun clearAllCustomSearchEngines()
 
     @Query("SELECT * FROM home_shortcuts ORDER BY sortOrder ASC")
     fun getAllHomeShortcuts(): Flow<List<HomeShortcutEntity>>
@@ -112,6 +121,9 @@ interface ZenDao {
 
     @Query("DELETE FROM home_shortcuts WHERE id = :shortcutId")
     suspend fun deleteHomeShortcut(shortcutId: String)
+
+    @Query("DELETE FROM home_shortcuts")
+    suspend fun clearAllHomeShortcuts()
 
     // History Queries
     @Query("SELECT * FROM history_entries ORDER BY timestamp DESC LIMIT 200")
@@ -196,6 +208,9 @@ interface ZenDao {
     @Query("DELETE FROM site_permissions WHERE lower(domain) = lower(:domain)")
     suspend fun clearSitePermissionsForDomain(domain: String)
 
+    @Query("DELETE FROM site_permissions")
+    suspend fun clearAllSitePermissions()
+
     // Site Preferences (Per-site Zoom, Force Dark, External App opening)
     @Query("SELECT * FROM site_preferences ORDER BY domain ASC")
     fun getAllSitePreferences(): Flow<List<SitePreferenceEntity>>
@@ -208,6 +223,9 @@ interface ZenDao {
 
     @Query("DELETE FROM site_preferences WHERE lower(domain) = lower(:domain)")
     suspend fun deleteSitePreference(domain: String)
+
+    @Query("DELETE FROM site_preferences")
+    suspend fun clearAllSitePreferences()
 }
 
 @Database(

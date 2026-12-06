@@ -254,7 +254,8 @@ fun ZenSetupWizardDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 420.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(min = 200.dp, max = 420.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
                     AnimatedContent(
@@ -416,6 +417,7 @@ private fun WizardWelcomeStep() {
         )
         listOf(
             Icons.Default.Search to "Pick your default search engine for fast queries",
+            Icons.Default.Language to "Choose a Normal or minimal Zen homescreen layout",
             Icons.Default.ViewSidebar to "Choose your side panel side & toolbar layout",
             Icons.Default.ColorLens to "Pick a vibrant gradient theme for your start page",
             Icons.Default.PlayCircle to "Enable background playback, auto-PiP & permissions"

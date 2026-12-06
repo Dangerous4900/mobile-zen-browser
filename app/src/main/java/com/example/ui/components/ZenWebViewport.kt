@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
@@ -11,6 +12,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -31,40 +34,54 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import com.example.data.OfflinePageEntity
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Newspaper
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Thunderstorm
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Umbrella
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -93,6 +110,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -856,6 +875,10 @@ fun ZenWebPaneView(
     onStartAdmDownloadRequest: (com.example.downloads.AdmDownloadSubmission) -> Unit = {},
     onSecurityChanged: (tabId: String, snapshot: com.example.gecko.TabSecuritySnapshot) -> Unit = { _, _ -> },
     onArticleTextForTts: (title: String, text: String) -> Unit = { _, _ -> },
+    onRefreshHomeFeed: (android.content.Context, Boolean) -> Unit = { _, _ -> },
+    onHomeLocationPermissionResult: (android.content.Context, Boolean) -> Unit = { _, _ -> },
+    onDismissHomeLocationPrompt: () -> Unit = {},
+    onSelectSearchOption: (String?, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (tab.url.startsWith("zen://search")) {
@@ -1046,6 +1069,10 @@ fun ZenWebPaneView(
             onUpdateCustomTextPosition = onUpdateCustomTextPosition,
             onOpenStartPageCustomizer = { onOpenSheet(ActiveModalSheet.START_PAGE_CUSTOMIZER) },
             onOpenSidebar = onOpenSidebar,
+            onRefreshHomeFeed = onRefreshHomeFeed,
+            onHomeLocationPermissionResult = onHomeLocationPermissionResult,
+            onDismissHomeLocationPrompt = onDismissHomeLocationPrompt,
+            onSelectSearchOption = onSelectSearchOption,
             modifier = modifier
         )
         return
@@ -3007,15 +3034,61 @@ fun ZenHomeStartPage(
     onUpdateCustomTextPosition: (Float, Float) -> Unit,
     onOpenStartPageCustomizer: () -> Unit,
     onOpenSidebar: () -> Unit = {},
+    onRefreshHomeFeed: (android.content.Context, Boolean) -> Unit = { _, _ -> },
+    onHomeLocationPermissionResult: (android.content.Context, Boolean) -> Unit = { _, _ -> },
+    onDismissHomeLocationPrompt: () -> Unit = {},
+    onSelectSearchOption: (String?, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var searchInput by remember { mutableStateOf("") }
     var showLongPressMenu by remember { mutableStateOf(false) }
     var longPressOffset by remember { mutableStateOf(Offset.Zero) }
     var editingShortcut by remember { mutableStateOf<HomeShortcutEntity?>(null) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
+    var showQuickSearchMenu by remember { mutableStateOf(false) }
 
     val cfg = uiState.sidebarConfig
+    val feedState = uiState.homeFeedState
+    val wantsWeatherOrNews = cfg.homeScreenStyle == HomeScreenStyle.NORMAL &&
+        (cfg.showHomeScreenWeather || cfg.showHomeScreenNews)
+
+    var hasLocationPermission by remember {
+        mutableStateOf(com.example.data.ZenHomeFeedRepository.hasCoarseLocationPermission(context))
+    }
+    var showLocationDisclosureDialog by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasLocationPermission = granted || com.example.data.ZenHomeFeedRepository.hasCoarseLocationPermission(context)
+        onHomeLocationPermissionResult(context, hasLocationPermission)
+    }
+
+    LaunchedEffect(
+        wantsWeatherOrNews,
+        cfg.showHomeScreenWeather,
+        cfg.showHomeScreenNews,
+        uiState.showTutorialDialog,
+        isPrivateTab
+    ) {
+        val currentPerm = com.example.data.ZenHomeFeedRepository.hasCoarseLocationPermission(context)
+        hasLocationPermission = currentPerm
+        if (wantsWeatherOrNews) {
+            if (currentPerm) {
+                showLocationDisclosureDialog = false
+                onRefreshHomeFeed(context, false)
+            } else if (!isPrivateTab &&
+                !uiState.showTutorialDialog &&
+                !feedState.locationPromptDismissedInSession
+            ) {
+                showLocationDisclosureDialog = true
+            }
+        } else {
+            showLocationDisclosureDialog = false
+        }
+    }
+
     val gradientPreset = uiState.activeStartPageGradient
     val gradientBrush = Brush.verticalGradient(
         colors = listOf(
@@ -3179,19 +3252,23 @@ fun ZenHomeStartPage(
             }
         } else {
             // NORMAL HOMESCREEN MODE:
-            // - "Z" logo and "zen" wordmark removed
-            // - Blank search input (no "Search with DuckDuckGo..." placeholder)
+            // - Search box with Quick Search engine picker (including Perplexity)
             // - Editable & removable shortcuts grid
+            // - Optional local Weather & News cards powered by approximate location
+            val activeEngineId = uiState.activeSearchEngineId
+            val activeEngineLabel = uiState.activeSearchEngineLabel
+            val customSearchEngines = uiState.customSearchEngines
+
             LazyColumn(
                 modifier = Modifier
-                    .widthIn(max = 480.dp)
+                    .widthIn(max = 520.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(28.dp),
-                contentPadding = PaddingValues(vertical = 48.dp)
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(vertical = 36.dp)
             ) {
-                // Clean Search Box with Blank Placeholder
+                // Clean Search Box with Quick Search Engine selector
                 item {
                     OutlinedTextField(
                         value = searchInput,
@@ -3203,7 +3280,7 @@ fun ZenHomeStartPage(
                             )
                         },
                         leadingIcon = {
-                            if (isPrivateTab) {
+                            if (isPrivateTab || uiState.isOneTimePrivateSearch) {
                                 ShadeGlassIcon(tint = Color(0xFFD4D4D8), size = 16.dp)
                             } else {
                                 Icon(
@@ -3212,6 +3289,99 @@ fun ZenHomeStartPage(
                                     tint = Color(0xFFA1A1AA),
                                     modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        },
+                        trailingIcon = {
+                            Box(contentAlignment = Alignment.Center) {
+                                IconButton(
+                                    onClick = { showQuickSearchMenu = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("start_page_quick_search_button")
+                                ) {
+                                    val activeCustomTemplate = customSearchEngines
+                                        .find { it.id == activeEngineId }
+                                        ?.searchUrlTemplate
+                                    SearchEngineIcon(
+                                        engineId = activeEngineId,
+                                        engineLabel = activeEngineLabel,
+                                        customSearchUrlTemplate = activeCustomTemplate,
+                                        size = 20.dp
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showQuickSearchMenu,
+                                    onDismissRequest = { showQuickSearchMenu = false },
+                                    containerColor = Color(0xFF141417),
+                                    modifier = Modifier.testTag("start_page_quick_search_menu")
+                                ) {
+                                    Text(
+                                        text = "Quick Search (One-Time)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFA1A1AA),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    )
+                                    com.example.data.SearchEngine.entries.forEach { engine ->
+                                        val selected = activeEngineId.equals(engine.id, ignoreCase = true)
+                                        DropdownMenuItem(
+                                            text = { Text(engine.label, color = Color(0xFFF4F4F6)) },
+                                            leadingIcon = {
+                                                SearchEngineIcon(
+                                                    engineId = engine.id,
+                                                    engineLabel = engine.label,
+                                                    size = 20.dp
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = Color(0xFF60A5FA),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                showQuickSearchMenu = false
+                                                onSelectSearchOption(engine.id, uiState.isOneTimePrivateSearch)
+                                            },
+                                            modifier = Modifier.testTag("start_page_quick_option_${engine.id}")
+                                        )
+                                    }
+                                    if (customSearchEngines.isNotEmpty()) {
+                                        HorizontalDivider(color = Color(0xFF27272A))
+                                        customSearchEngines.forEach { customEngine ->
+                                            val selected = activeEngineId == customEngine.id
+                                            DropdownMenuItem(
+                                                text = { Text(customEngine.name, color = Color(0xFFF4F4F6)) },
+                                                leadingIcon = {
+                                                    SearchEngineIcon(
+                                                        engineId = customEngine.id,
+                                                        engineLabel = customEngine.name,
+                                                        customSearchUrlTemplate = customEngine.searchUrlTemplate,
+                                                        size = 20.dp
+                                                    )
+                                                },
+                                                trailingIcon = if (selected) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Check,
+                                                            contentDescription = "Selected",
+                                                            tint = Color(0xFF34D399),
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                } else null,
+                                                onClick = {
+                                                    showQuickSearchMenu = false
+                                                    onSelectSearchOption(customEngine.id, uiState.isOneTimePrivateSearch)
+                                                },
+                                                modifier = Modifier.testTag("start_page_quick_option_${customEngine.id}")
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         },
                         singleLine = true,
@@ -3223,7 +3393,7 @@ fun ZenHomeStartPage(
                                 }
                             }
                         ),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = Color(0xFF52525B),
                             unfocusedBorderColor = Color(0xFF27272A),
@@ -3358,8 +3528,98 @@ fun ZenHomeStartPage(
                         }
                     }
                 }
+
+                // Location Permission Card OR Weather + Local News Cards
+                if (wantsWeatherOrNews && !hasLocationPermission) {
+                    item {
+                        ZenHomeLocationPromptCard(
+                            showWeather = cfg.showHomeScreenWeather,
+                            showNews = cfg.showHomeScreenNews,
+                            onAllowLocation = {
+                                locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            }
+                        )
+                    }
+                } else if (wantsWeatherOrNews) {
+                    if (cfg.showHomeScreenWeather) {
+                        item {
+                            ZenHomeWeatherCard(
+                                feedState = feedState,
+                                onRefresh = { onRefreshHomeFeed(context, true) }
+                            )
+                        }
+                    }
+                    if (cfg.showHomeScreenNews) {
+                        item {
+                            ZenHomeNewsCard(
+                                feedState = feedState,
+                                showRefreshButton = !cfg.showHomeScreenWeather,
+                                onRefresh = { onRefreshHomeFeed(context, true) },
+                                onOpenArticle = onNavigateUrl
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showLocationDisclosureDialog && wantsWeatherOrNews && !hasLocationPermission) {
+        AlertDialog(
+            onDismissRequest = {
+                showLocationDisclosureDialog = false
+                onDismissHomeLocationPrompt()
+            },
+            containerColor = Color(0xFF141418),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.LocationOn,
+                    contentDescription = "Location permission",
+                    tint = Color(0xFF60A5FA)
+                )
+            },
+            title = {
+                Text(
+                    text = "Show Local Weather & News",
+                    color = Color(0xFFF4F4F6),
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = "Allow approximate location access to load your current forecast and news headlines for your area. Your location is only used to show weather and news on your homescreen.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFD4D4D8)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLocationDisclosureDialog = false
+                        locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_disclosure_allow_location")
+                ) {
+                    Text("Allow Location")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showLocationDisclosureDialog = false
+                        onDismissHomeLocationPrompt()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_disclosure_dismiss_location")
+                ) {
+                    Text("Not Now", color = Color(0xFFA1A1AA))
+                }
+            },
+            modifier = Modifier.testTag("home_location_disclosure_dialog")
+        )
     }
 
     // Edit Existing Shortcut Dialog
@@ -3451,6 +3711,417 @@ fun ZenHomeStartPage(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ZenHomeLocationPromptCard(
+    showWeather: Boolean,
+    showNews: Boolean,
+    onAllowLocation: () -> Unit
+) {
+    val featureLabel = when {
+        showWeather && showNews -> "Local Weather & News"
+        showWeather -> "Local Weather"
+        else -> "Local News"
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF121216).copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, Color(0xFF2B2B33)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_location_permission_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E293B)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = "Location Access",
+                        tint = Color(0xFF60A5FA),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = featureLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFF4F4F6)
+                    )
+                    Text(
+                        text = "Approximate location required",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFA1A1AA)
+                    )
+                }
+            }
+            Text(
+                text = "Location permission is only used to show current weather and local news on your homescreen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFD4D4D8)
+            )
+            Button(
+                onClick = onAllowLocation,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF2563EB),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("btn_allow_home_location")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LocationOn,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Allow Location")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZenHomeWeatherCard(
+    feedState: com.example.data.ZenHomeFeedState,
+    onRefresh: () -> Unit
+) {
+    val weather = feedState.weather
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF121216).copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, Color(0xFF27272E)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_weather_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (weather != null) {
+                    val weatherIcon = when {
+                        weather.weatherCode >= 95 -> Icons.Default.Thunderstorm
+                        weather.weatherCode in 71..77 || weather.weatherCode in 85..86 -> Icons.Default.AcUnit
+                        weather.weatherCode in 51..67 || weather.weatherCode in 80..82 -> Icons.Default.Umbrella
+                        weather.weatherCode in 2..48 -> Icons.Default.Cloud
+                        !weather.isDay -> Icons.Default.NightsStay
+                        else -> Icons.Default.WbSunny
+                    }
+                    val iconTint = when {
+                        weather.weatherCode >= 95 -> Color(0xFFFBBF24)
+                        weather.weatherCode in 51..82 -> Color(0xFF60A5FA)
+                        weather.weatherCode in 71..86 -> Color(0xFFBAE6FD)
+                        weather.isDay && weather.weatherCode <= 1 -> Color(0xFFFACC15)
+                        else -> Color(0xFFD4D4D8)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF1D1D24)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = weatherIcon,
+                                contentDescription = weather.conditionLabel,
+                                tint = iconTint,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "${weather.temperatureCelsius.roundToInt()}°C",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFF4F4F6)
+                                )
+                                Text(
+                                    text = weather.conditionLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFD4D4D8),
+                                    modifier = Modifier.padding(bottom = 2.dp)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocationOn,
+                                    contentDescription = null,
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(weather.locationLabel)
+                                        weather.windSpeedKmh?.let { w ->
+                                            append(" · Wind ${w.roundToInt()} km/h")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFA1A1AA),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else if (feedState.isLoading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF60A5FA)
+                        )
+                        Text(
+                            text = "Loading local weather...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFD4D4D8)
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Weather unavailable",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFF4F4F6)
+                        )
+                        Text(
+                            text = feedState.errorMessage ?: "Tap refresh to load current weather",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFA1A1AA)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("btn_refresh_home_weather")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh local weather",
+                        tint = Color(0xFFA1A1AA),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZenHomeNewsCard(
+    feedState: com.example.data.ZenHomeFeedState,
+    showRefreshButton: Boolean,
+    onRefresh: () -> Unit,
+    onOpenArticle: (String) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF121216).copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, Color(0xFF27272E)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_news_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Newspaper,
+                        contentDescription = "Local News",
+                        tint = Color(0xFF60A5FA),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Local News",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFF4F4F6)
+                        )
+                        feedState.locationLabel?.takeIf { it.isNotBlank() }?.let { loc ->
+                            Text(
+                                text = loc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFA1A1AA),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                if (showRefreshButton) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_refresh_home_news")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh local news",
+                            tint = Color(0xFFA1A1AA),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            when {
+                feedState.news.isNotEmpty() -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        feedState.news.take(5).forEachIndexed { idx, article ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = Color(0xFF23232A))
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenArticle(article.url) }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                                    .testTag("home_news_item_$idx"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = article.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFFF4F4F6),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = buildString {
+                                            append(article.source)
+                                            if (article.publishedLabel.isNotBlank()) {
+                                                append(" · ")
+                                                append(article.publishedLabel)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFA1A1AA),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.OpenInNew,
+                                    contentDescription = "Open article",
+                                    tint = Color(0xFF71717A),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                feedState.isLoading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color(0xFF60A5FA)
+                        )
+                        Text(
+                            text = "Fetching news near your location...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD4D4D8)
+                        )
+                    }
+                }
+                else -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = feedState.errorMessage ?: "No local headlines available right now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFA1A1AA)
+                        )
+                        OutlinedButton(
+                            onClick = onRefresh,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_retry_home_news")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -330,6 +330,7 @@ fun SidebarCustomizationStudioSheet(
     onUpdateReadingFontSize: (Int) -> Unit = {},
     onDeleteSitePermission: (String) -> Unit = {},
     onUpdateHomeScreenContent: (weather: Boolean?, news: Boolean?) -> Unit = { _, _ -> },
+    onUpdateShowBottomExtensionsButton: (Boolean) -> Unit = {},
     onResetEverythingToDefaults: () -> Unit = {},
     onResetDefaults: () -> Unit
 ) {
@@ -579,7 +580,7 @@ fun SidebarCustomizationStudioSheet(
                             icon = Icons.Default.Home,
                             iconTint = Color(0xFFA78BFA),
                             title = "Homescreen & Start Page",
-                            subtitle = "${cfg.homeScreenStyle.label} Layout • ${activeGradient.label} • Essentials",
+                            subtitle = "${cfg.homeScreenStyle.label} Layout • ${activeGradient.label} • Weather & News",
                             onClick = { selectedCategory = StudioSettingsCategory.HOMESCREEN },
                             testTag = "settings_row_homescreen"
                         )
@@ -935,7 +936,7 @@ fun SidebarCustomizationStudioSheet(
                 }
             }
 
-            if (showCard(StudioSettingsCategory.SIDEBAR, "toolbar", "url bar", "single toolbar", "new tab button", "placement")) {
+            if (showCard(StudioSettingsCategory.SIDEBAR, "toolbar", "url bar", "single toolbar", "new tab button", "placement", "extension", "bottom")) {
                 item {
                     SectionCard(title = "SIDE PANEL • TOOLBAR PLACEMENT") {
                         Text(
@@ -994,6 +995,14 @@ fun SidebarCustomizationStudioSheet(
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        SettingSwitchRow(
+                            title = "Show Extensions Button on Bottom Toolbar",
+                            subtitle = "Show the Firefox Add-ons icon on the bottom navigation bar (off by default)",
+                            checked = cfg.showBottomExtensionsButton,
+                            onCheckedChange = onUpdateShowBottomExtensionsButton,
+                            testTag = "toggle_bottom_extensions_button"
+                        )
                     }
                 }
             }
@@ -1062,7 +1071,7 @@ fun SidebarCustomizationStudioSheet(
             // =====================================================================
             // SECTION 2: HOMESCREEN & START PAGE (ALL HOMESCREEN CUSTOMIZATION)
             // =====================================================================
-            if (showCard(StudioSettingsCategory.HOMESCREEN, "homescreen", "start page", "zen", "normal", "wallpaper", "essentials", "shortcuts", "custom text")) {
+            if (showCard(StudioSettingsCategory.HOMESCREEN, "homescreen", "start page", "zen", "normal", "wallpaper", "essentials", "shortcuts", "custom text", "weather", "news", "location")) {
                 item {
                     SectionCard(title = "HOMESCREEN • MODE & SHORTCUTS") {
                         Row(
@@ -1103,7 +1112,7 @@ fun SidebarCustomizationStudioSheet(
 
                         SettingSwitchRow(
                             title = "Show Weather on Start Page",
-                            subtitle = "Display local temperature and current forecast",
+                            subtitle = "Display local temperature and forecast (location is only used for weather and news)",
                             checked = cfg.showHomeScreenWeather,
                             onCheckedChange = { onUpdateHomeScreenContent(it, null) },
                             testTag = "toggle_home_screen_weather_settings"
@@ -1111,7 +1120,7 @@ fun SidebarCustomizationStudioSheet(
 
                         SettingSwitchRow(
                             title = "Show News on Start Page",
-                            subtitle = "Display local and trending news headlines",
+                            subtitle = "Display current news for your location (location is only used for weather and news)",
                             checked = cfg.showHomeScreenNews,
                             onCheckedChange = { onUpdateHomeScreenContent(null, it) },
                             testTag = "toggle_home_screen_news_settings"
@@ -1294,6 +1303,7 @@ fun SidebarCustomizationStudioSheet(
                         ) {
                             listOf(
                                 0 to "Off",
+                                5 to "5m",
                                 15 to "15m",
                                 30 to "30m",
                                 60 to "60m"
@@ -1591,7 +1601,7 @@ fun SidebarCustomizationStudioSheet(
             // =====================================================================
             // SECTION 4: EXTENSIONS & ZEN MODS
             // =====================================================================
-            if (showCard(StudioSettingsCategory.EXTENSIONS, "extensions", "add-ons", "firefox", "xpi", "userscript", "zen mods", "mods", "themes")) {
+            if (showCard(StudioSettingsCategory.EXTENSIONS, "extensions", "add-ons", "firefox", "xpi", "userscript", "zen mods", "mods", "themes", "bottom", "toolbar")) {
                 item {
                     SectionCard(title = "EXTENSIONS & ZEN MODS") {
                         OutlinedButton(
@@ -1606,6 +1616,14 @@ fun SidebarCustomizationStudioSheet(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Firefox Extensions (${uiState.firefoxExtensions.count { it.isInstalled && it.isEnabled }} active)")
                         }
+
+                        SettingSwitchRow(
+                            title = "Show Extensions Button on Bottom Bar",
+                            subtitle = "Display the extensions shortcut on the bottom address toolbar",
+                            checked = cfg.showBottomExtensionsButton,
+                            onCheckedChange = onUpdateShowBottomExtensionsButton,
+                            testTag = "toggle_bottom_extensions_button_in_ext"
+                        )
 
                         OutlinedButton(
                             onClick = { onOpenSheet(ActiveModalSheet.ZEN_MODS) },
@@ -2158,7 +2176,7 @@ fun SidebarCustomizationStudioSheet(
             // =====================================================================
             // SECTION 8: NOTIFICATIONS, DISPLAY & SYSTEM
             // =====================================================================
-            if (showCard(StudioSettingsCategory.SYSTEM, "fullscreen", "status bar", "setup", "wizard", "default browser", "permission", "storage", "file access", "all files", "download", "location", "folder", "save path", "directory", "import", "notification", "banner")) {
+            if (showCard(StudioSettingsCategory.SYSTEM, "fullscreen", "status bar", "setup", "wizard", "default browser", "permission", "storage", "file access", "all files", "download", "location", "folder", "save path", "directory", "import", "notification", "banner", "backup", "restore", "reset", "defaults", "factory")) {
                 item {
                     val permLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -2367,9 +2385,9 @@ fun SidebarCustomizationStudioSheet(
                 }
 
                 item {
-                    SectionCard(title = "ZEN PROFILE BACKUP & RESTORE (.ZENBACKUP)") {
+                    SectionCard(title = "BACKUP, RESTORE & RESET DEFAULTS") {
                         Text(
-                            text = "Export or restore all workspaces, tabs, shortcuts, history, search engines, site permissions & saved passwords as a portable .zenbackup JSON file.",
+                            text = "Export or restore workspaces, tabs, shortcuts, history, search engines, site permissions & saved passwords as a .zenbackup file (restoring overwrites existing tabs & history), or reset everything to factory defaults.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFA1A1AA)
                         )
@@ -2488,7 +2506,8 @@ fun SidebarLayoutEditorSheet(
     onToggleToolItem: (SidebarToolItem, Boolean) -> Unit,
     onMoveToolItem: (SidebarToolItem, Int) -> Unit,
     onToggleTopToolItem: (TopToolbarToolItem, Boolean) -> Unit = { _, _ -> },
-    onMoveTopToolItem: (TopToolbarToolItem, Int) -> Unit = { _, _ -> }
+    onMoveTopToolItem: (TopToolbarToolItem, Int) -> Unit = { _, _ -> },
+    onUpdateShowBottomExtensionsButton: (Boolean) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val cfg = uiState.sidebarConfig
@@ -2641,6 +2660,13 @@ fun SidebarLayoutEditorSheet(
 
             item {
                 SectionCard(title = "BOTTOM TOOLBAR TOOLS (ADD, REMOVE OR REORDER)") {
+                    SettingSwitchRow(
+                        title = "Extensions Button on Bottom Browser Bar",
+                        subtitle = "Show the extensions icon on the bottom navigation bar (off by default)",
+                        checked = cfg.showBottomExtensionsButton,
+                        onCheckedChange = onUpdateShowBottomExtensionsButton,
+                        testTag = "editor_toggle_bottom_extensions_button"
+                    )
                     Text(
                         text = "Toggle which tools appear in the Side Panel bottom bar and reorder enabled tools:",
                         style = MaterialTheme.typography.labelSmall,
@@ -4286,8 +4312,8 @@ fun StartPageCustomizerSheet(
         blurEnabled: Boolean?,
         blurRadius: Float?,
         brightness: Float?,
-        showWeather: Boolean? = null,
-        showNews: Boolean? = null
+        showWeather: Boolean?,
+        showNews: Boolean?
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -4317,7 +4343,7 @@ fun StartPageCustomizerSheet(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            onUpdateStartPage(null, null, null, null, null, null, uri.toString(), false, null, null, null)
+            onUpdateStartPage(null, null, null, null, null, null, uri.toString(), false, null, null, null, null, null)
         }
     }
 
@@ -4452,7 +4478,7 @@ fun StartPageCustomizerSheet(
                             val selected = cfg.homeScreenStyle == style
                             Surface(
                                 onClick = {
-                                    onUpdateStartPage(style, null, null, null, null, null, null, false, null, null, null)
+                                    onUpdateStartPage(style, null, null, null, null, null, null, false, null, null, null, null, null)
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (selected) Color(0xFF27272A) else Color(0xFF141417),
@@ -4488,7 +4514,7 @@ fun StartPageCustomizerSheet(
                             value = customTextDraft,
                             onValueChange = {
                                 customTextDraft = it
-                                onUpdateStartPage(null, it, null, null, null, null, null, false, null, null, null)
+                                onUpdateStartPage(null, it, null, null, null, null, null, false, null, null, null, null, null)
                             },
                             label = { Text("Custom Homepage Text (Leave blank for pure empty Zen)") },
                             singleLine = true,
@@ -4511,7 +4537,7 @@ fun StartPageCustomizerSheet(
                                 val isColorSelected = cfg.zenCustomTextColorHex == hex
                                 Surface(
                                     onClick = {
-                                        onUpdateStartPage(null, null, hex, null, null, null, null, false, null, null, null)
+                                        onUpdateStartPage(null, null, hex, null, null, null, null, false, null, null, null, null, null)
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     color = Color(0xFF141417),
@@ -4550,7 +4576,7 @@ fun StartPageCustomizerSheet(
                         Slider(
                             value = cfg.zenCustomTextXFraction,
                             onValueChange = {
-                                onUpdateStartPage(null, null, null, it, null, null, null, false, null, null, null)
+                                onUpdateStartPage(null, null, null, it, null, null, null, false, null, null, null, null, null)
                             },
                             valueRange = 0.05f..0.95f
                         )
@@ -4563,7 +4589,7 @@ fun StartPageCustomizerSheet(
                         Slider(
                             value = cfg.zenCustomTextYFraction,
                             onValueChange = {
-                                onUpdateStartPage(null, null, null, null, it, null, null, false, null, null, null)
+                                onUpdateStartPage(null, null, null, null, it, null, null, false, null, null, null, null, null)
                             },
                             valueRange = 0.05f..0.92f
                         )
@@ -4571,14 +4597,14 @@ fun StartPageCustomizerSheet(
                         Spacer(modifier = Modifier.height(10.dp))
                         SettingSwitchRow(
                             title = "Show Weather on Start Page",
-                            subtitle = "Display local temperature and forecast",
+                            subtitle = "Uses approximate location only to show current weather",
                             checked = cfg.showHomeScreenWeather,
                             onCheckedChange = { onUpdateStartPage(null, null, null, null, null, null, null, false, null, null, null, it, null) },
                             testTag = "toggle_home_screen_weather_customizer"
                         )
                         SettingSwitchRow(
                             title = "Show News on Start Page",
-                            subtitle = "Display local and trending news headlines",
+                            subtitle = "Uses approximate location only to show local news",
                             checked = cfg.showHomeScreenNews,
                             onCheckedChange = { onUpdateStartPage(null, null, null, null, null, null, null, false, null, null, null, null, it) },
                             testTag = "toggle_home_screen_news_customizer"
@@ -4603,7 +4629,7 @@ fun StartPageCustomizerSheet(
                             val isSelected = cfg.startPageGradientId == preset.id
                             Surface(
                                 onClick = {
-                                    onUpdateStartPage(null, null, null, null, null, preset.id, null, false, null, null, null)
+                                    onUpdateStartPage(null, null, null, null, null, preset.id, null, false, null, null, null, null, null)
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = Color(0xFF141418),
@@ -4651,7 +4677,7 @@ fun StartPageCustomizerSheet(
                             val isSelected = cfg.startPageGradientId == preset.id
                             Surface(
                                 onClick = {
-                                    onUpdateStartPage(null, null, null, null, null, preset.id, null, false, null, null, null)
+                                    onUpdateStartPage(null, null, null, null, null, preset.id, null, false, null, null, null, null, null)
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = Color(preset.topHex),
@@ -4699,7 +4725,7 @@ fun StartPageCustomizerSheet(
                     Slider(
                         value = cfg.startPageBrightness,
                         onValueChange = {
-                            onUpdateStartPage(null, null, null, null, null, null, null, false, null, null, it)
+                            onUpdateStartPage(null, null, null, null, null, null, null, false, null, null, it, null, null)
                         },
                         valueRange = 0.15f..1f,
                         modifier = Modifier.testTag("start_page_brightness_slider")
@@ -4733,7 +4759,7 @@ fun StartPageCustomizerSheet(
                         if (!cfg.startPageImageUri.isNullOrBlank()) {
                             OutlinedButton(
                                 onClick = {
-                                    onUpdateStartPage(null, null, null, null, null, null, null, true, null, null, null)
+                                    onUpdateStartPage(null, null, null, null, null, null, null, true, null, null, null, null, null)
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.testTag("remove_start_page_image_button")
@@ -4748,7 +4774,7 @@ fun StartPageCustomizerSheet(
                         subtitle = "Apply Gaussian blur over the start page image",
                         checked = cfg.startPageBlurEnabled,
                         onCheckedChange = {
-                            onUpdateStartPage(null, null, null, null, null, null, null, false, it, null, null)
+                            onUpdateStartPage(null, null, null, null, null, null, null, false, it, null, null, null, null)
                         },
                         testTag = "toggle_start_page_blur"
                     )
@@ -4761,7 +4787,7 @@ fun StartPageCustomizerSheet(
                         Slider(
                             value = cfg.startPageBlurRadius,
                             onValueChange = {
-                                onUpdateStartPage(null, null, null, null, null, null, null, false, null, it, null)
+                                onUpdateStartPage(null, null, null, null, null, null, null, false, null, it, null, null, null)
                             },
                             valueRange = 0f..36f
                         )

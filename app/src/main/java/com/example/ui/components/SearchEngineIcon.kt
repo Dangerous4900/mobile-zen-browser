@@ -37,6 +37,7 @@ fun searchEngineIconRes(engineId: String): Int? {
     return when (engineId.trim().lowercase()) {
         "google" -> R.drawable.ic_search_engine_google
         "duckduckgo" -> R.drawable.ic_search_engine_duckduckgo
+        "perplexity" -> R.drawable.ic_search_engine_perplexity
         "brave" -> R.drawable.ic_search_engine_brave
         "bing" -> R.drawable.ic_search_engine_bing
         "startpage" -> R.drawable.ic_search_engine_startpage
@@ -84,6 +85,7 @@ fun knownSiteIconRes(host: String): Int? {
     return when {
         normalized == "google.com" || normalized == "www.google.com" -> R.drawable.ic_search_engine_google
         normalized == "duckduckgo.com" || normalized.endsWith(".duckduckgo.com") -> R.drawable.ic_search_engine_duckduckgo
+        normalized == "perplexity.ai" || normalized == "www.perplexity.ai" -> R.drawable.ic_search_engine_perplexity
         normalized == "bing.com" || normalized == "www.bing.com" -> R.drawable.ic_search_engine_bing
         normalized == "brave.com" || normalized == "www.brave.com" || normalized == "search.brave.com" -> R.drawable.ic_search_engine_brave
         normalized == "startpage.com" || normalized == "www.startpage.com" -> R.drawable.ic_search_engine_startpage

@@ -1319,6 +1319,7 @@ fun ZenBrowserScreen(
                             viewModel.clearSearchSuggestions()
                             viewModel.navigateFocusedTab(url)
                         },
+                        onSelectSearchOption = viewModel::setOneTimeSearchOption,
                         onSelectOpenTab = viewModel::selectTab,
                         onCopyCalculatorResult = { res ->
                             clipboardMgr.setText(androidx.compose.ui.text.AnnotatedString(res))
@@ -1479,7 +1480,11 @@ fun ZenBrowserScreen(
                                             onSavePasswordCandidate = viewModel::onLoginSuccessConfirmed,
                                             onStartAdmDownloadRequest = { activeAdmRequest = it },
                                             onSecurityChanged = viewModel::onTabSecurityChanged,
-                                            onArticleTextForTts = viewModel::onArticleTextForTts
+                                            onArticleTextForTts = viewModel::onArticleTextForTts,
+                                            onRefreshHomeFeed = viewModel::refreshHomeFeedIfPermitted,
+                                            onHomeLocationPermissionResult = viewModel::onHomeLocationPermissionResult,
+                                            onDismissHomeLocationPrompt = viewModel::dismissHomeLocationPromptForSession,
+                                            onSelectSearchOption = viewModel::setOneTimeSearchOption
                                         )
                                     }
                                 }
@@ -1554,7 +1559,11 @@ fun ZenBrowserScreen(
                                             onSavePasswordCandidate = viewModel::onLoginSuccessConfirmed,
                                             onStartAdmDownloadRequest = { activeAdmRequest = it },
                                             onSecurityChanged = viewModel::onTabSecurityChanged,
-                                            onArticleTextForTts = viewModel::onArticleTextForTts
+                                            onArticleTextForTts = viewModel::onArticleTextForTts,
+                                            onRefreshHomeFeed = viewModel::refreshHomeFeedIfPermitted,
+                                            onHomeLocationPermissionResult = viewModel::onHomeLocationPermissionResult,
+                                            onDismissHomeLocationPrompt = viewModel::dismissHomeLocationPromptForSession,
+                                            onSelectSearchOption = viewModel::setOneTimeSearchOption
                                         )
                                     }
                                 }
@@ -1601,7 +1610,11 @@ fun ZenBrowserScreen(
                                     onSavePasswordCandidate = viewModel::onLoginSuccessConfirmed,
                                     onStartAdmDownloadRequest = { activeAdmRequest = it },
                                     onSecurityChanged = viewModel::onTabSecurityChanged,
-                                    onArticleTextForTts = viewModel::onArticleTextForTts
+                                    onArticleTextForTts = viewModel::onArticleTextForTts,
+                                    onRefreshHomeFeed = viewModel::refreshHomeFeedIfPermitted,
+                                    onHomeLocationPermissionResult = viewModel::onHomeLocationPermissionResult,
+                                    onDismissHomeLocationPrompt = viewModel::dismissHomeLocationPromptForSession,
+                                    onSelectSearchOption = viewModel::setOneTimeSearchOption
                                 )
                             }
                         }
@@ -1631,6 +1644,10 @@ fun ZenBrowserScreen(
                             },
                             onOpenStartPageCustomizer = { viewModel.openSheet(ActiveModalSheet.START_PAGE_CUSTOMIZER) },
                             onOpenSidebar = if (uiState.isInPictureInPictureMode) ({}) else ({ viewModel.setSidebarOpen(true) }),
+                            onRefreshHomeFeed = viewModel::refreshHomeFeedIfPermitted,
+                            onHomeLocationPermissionResult = viewModel::onHomeLocationPermissionResult,
+                            onDismissHomeLocationPrompt = viewModel::dismissHomeLocationPromptForSession,
+                            onSelectSearchOption = viewModel::setOneTimeSearchOption,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1705,6 +1722,7 @@ fun ZenBrowserScreen(
                             viewModel.clearSearchSuggestions()
                             viewModel.navigateFocusedTab(url)
                         },
+                        onSelectSearchOption = viewModel::setOneTimeSearchOption,
                         onSelectOpenTab = viewModel::selectTab,
                         onCopyCalculatorResult = { res ->
                             clipboardMgr.setText(androidx.compose.ui.text.AnnotatedString(res))
@@ -2532,6 +2550,7 @@ fun ZenBrowserScreen(
                     onUpdateReadingFontSize = viewModel::updateReadingFontSize,
                     onDeleteSitePermission = viewModel::deleteSitePermission,
                     onUpdateHomeScreenContent = viewModel::updateHomeScreenContent,
+                    onUpdateShowBottomExtensionsButton = viewModel::updateShowBottomExtensionsButton,
                     onResetEverythingToDefaults = viewModel::resetEverythingToDefaults,
                     onResetDefaults = viewModel::resetSidebarDefaults
                 )
@@ -2549,7 +2568,8 @@ fun ZenBrowserScreen(
                     onToggleToolItem = { tool, _ -> viewModel.toggleSidebarToolItem(tool) },
                     onMoveToolItem = viewModel::moveSidebarToolItem,
                     onToggleTopToolItem = { tool, _ -> viewModel.toggleTopToolbarToolItem(tool) },
-                    onMoveTopToolItem = viewModel::moveTopToolbarToolItem
+                    onMoveTopToolItem = viewModel::moveTopToolbarToolItem,
+                    onUpdateShowBottomExtensionsButton = viewModel::updateShowBottomExtensionsButton
                 )
             }
 
@@ -3342,7 +3362,7 @@ private fun CenterTopSearchPopupOverlay(
 }
 
 @Composable
-private fun FirefoxToolbar(
+internal fun FirefoxToolbar(
     uiState: ZenBrowserUiState,
     isTopBar: Boolean,
     suggestions: List<com.example.data.SearchSuggestionItem> = emptyList(),
@@ -3350,6 +3370,7 @@ private fun FirefoxToolbar(
     onClearSuggestions: () -> Unit = {},
     onToggleSidebar: () -> Unit,
     onNavigateUrl: (String) -> Unit,
+    onSelectSearchOption: (String?, Boolean) -> Unit = { _, _ -> },
     onSelectOpenTab: (String) -> Unit = {},
     onCopyCalculatorResult: (String) -> Unit = {},
     onGoBack: () -> Unit,
@@ -3735,19 +3756,21 @@ private fun FirefoxToolbar(
                     }
                 }
 
-                IconButton(
-                    onClick = onOpenExtensions,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("toolbar_extensions_button")
-                ) {
-                    val ublockOn = uiState.firefoxExtensions.any { it.id == "ff_ublock_origin" && it.isInstalled && it.isEnabled }
-                    Icon(
-                        imageVector = Icons.Default.Extension,
-                        contentDescription = "Firefox Add-ons & Extensions Menu",
-                        tint = if (ublockOn) Color(0xFF34D399) else Color(0xFFD4D4D8),
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (isTopBar || uiState.sidebarConfig.showBottomExtensionsButton) {
+                    IconButton(
+                        onClick = onOpenExtensions,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("toolbar_extensions_button")
+                    ) {
+                        val ublockOn = uiState.firefoxExtensions.any { it.id == "ff_ublock_origin" && it.isInstalled && it.isEnabled }
+                        Icon(
+                            imageVector = Icons.Default.Extension,
+                            contentDescription = "Firefox Add-ons & Extensions Menu",
+                            tint = if (ublockOn) Color(0xFF34D399) else Color(0xFFD4D4D8),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 // Dedicated Media Capture Button with live stream count badge
@@ -3821,6 +3844,12 @@ private fun FirefoxToolbar(
                 }
             } else {
                 // Slim, non-clipped pill editing bar inside the 50.dp toolbar
+                val activeEngineId = uiState.activeSearchEngineId
+                val activeEngineLabel = uiState.activeSearchEngineLabel
+                val customSearchEngines = uiState.customSearchEngines
+                val isOneTimePrivate = uiState.isOneTimePrivateSearch
+                var showToolbarEngineMenu by remember { mutableStateOf(false) }
+
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = Color(0xFF141417),
@@ -3832,16 +3861,132 @@ private fun FirefoxToolbar(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 12.dp),
+                            .padding(start = 6.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Search",
-                            tint = Color(0xFFA1A1AA),
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showToolbarEngineMenu = true }
+                                    .semantics {
+                                        contentDescription = "Quick search engine $activeEngineLabel, tap to switch"
+                                    }
+                                    .testTag("toolbar_search_engine_selector_button")
+                            ) {
+                                val activeCustomTemplate = customSearchEngines
+                                    .find { it.id == activeEngineId }
+                                    ?.searchUrlTemplate
+                                SearchEngineIcon(
+                                    engineId = activeEngineId,
+                                    engineLabel = activeEngineLabel,
+                                    customSearchUrlTemplate = activeCustomTemplate,
+                                    size = 18.dp
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showToolbarEngineMenu,
+                                onDismissRequest = { showToolbarEngineMenu = false },
+                                containerColor = Color(0xFF141417),
+                                modifier = Modifier.testTag("toolbar_search_engine_options_menu")
+                            ) {
+                                Text(
+                                    text = "Quick Search (One-Time)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFA1A1AA),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Private Search", color = Color(0xFFF4F4F6)) },
+                                    leadingIcon = {
+                                        ShadeGlassIcon(tint = Color(0xFFC084FC), size = 18.dp)
+                                    },
+                                    trailingIcon = if (isPrivate || isOneTimePrivate) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Private Search Active",
+                                                tint = Color(0xFFC084FC),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        showToolbarEngineMenu = false
+                                        onSelectSearchOption(
+                                            uiState.oneTimeSearchEngineId,
+                                            !isOneTimePrivate
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("toolbar_search_option_private_search")
+                                )
+                                HorizontalDivider(color = Color(0xFF27272A))
+                                com.example.data.SearchEngine.entries.forEach { engine ->
+                                    val selected = activeEngineId.equals(engine.id, ignoreCase = true)
+                                    DropdownMenuItem(
+                                        text = { Text(engine.label, color = Color(0xFFF4F4F6)) },
+                                        leadingIcon = {
+                                            SearchEngineIcon(
+                                                engineId = engine.id,
+                                                engineLabel = engine.label,
+                                                size = 20.dp
+                                            )
+                                        },
+                                        trailingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = Color(0xFF60A5FA),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            showToolbarEngineMenu = false
+                                            onSelectSearchOption(engine.id, isOneTimePrivate)
+                                        },
+                                        modifier = Modifier.testTag("toolbar_search_option_engine_${engine.id}")
+                                    )
+                                }
+                                if (customSearchEngines.isNotEmpty()) {
+                                    HorizontalDivider(color = Color(0xFF27272A))
+                                    customSearchEngines.forEach { customEngine ->
+                                        val selected = activeEngineId == customEngine.id
+                                        DropdownMenuItem(
+                                            text = { Text(customEngine.name, color = Color(0xFFF4F4F6)) },
+                                            leadingIcon = {
+                                                SearchEngineIcon(
+                                                    engineId = customEngine.id,
+                                                    engineLabel = customEngine.name,
+                                                    customSearchUrlTemplate = customEngine.searchUrlTemplate,
+                                                    size = 20.dp
+                                                )
+                                            },
+                                            trailingIcon = if (selected) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = Color(0xFF34D399),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                showToolbarEngineMenu = false
+                                                onSelectSearchOption(customEngine.id, isOneTimePrivate)
+                                            },
+                                            modifier = Modifier.testTag("toolbar_search_option_engine_${customEngine.id}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         androidx.compose.foundation.text.BasicTextField(
                             value = textValue,
                             onValueChange = {

@@ -176,7 +176,8 @@ data class ZenBrowserUiState(
     val ttsPendingArticle: Pair<String, String>? = null,
     val activeDownloadPill: DownloadPillState? = null,
     val isBoxFullscreen: Boolean = false,
-    val isAiFullscreen: Boolean = false
+    val isAiFullscreen: Boolean = false,
+    val homeFeedState: com.example.data.ZenHomeFeedState = com.example.data.ZenHomeFeedState()
 ) {
     val activeSecuritySnapshot: com.example.gecko.TabSecuritySnapshot?
         get() = focusedTab?.id?.let { tabSecuritySnapshots[it] }
@@ -435,7 +436,8 @@ private data class TransientSessionState(
     val activeDownloadPill: DownloadPillState? = null,
     val isBoxFullscreen: Boolean = false,
     val isAiFullscreen: Boolean = false,
-    val pendingCreatedTabs: Map<String, TabEntity> = emptyMap()
+    val pendingCreatedTabs: Map<String, TabEntity> = emptyMap(),
+    val homeFeedState: com.example.data.ZenHomeFeedState = com.example.data.ZenHomeFeedState()
 )
 
 class ZenBrowserViewModel(
@@ -692,7 +694,8 @@ class ZenBrowserViewModel(
             ttsPendingArticle = session.ttsPendingArticle,
             activeDownloadPill = session.activeDownloadPill,
             isBoxFullscreen = session.isBoxFullscreen,
-            isAiFullscreen = session.isAiFullscreen
+            isAiFullscreen = session.isAiFullscreen,
+            homeFeedState = session.homeFeedState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1463,15 +1466,20 @@ class ZenBrowserViewModel(
             return
         }
 
+        val nowMs = System.currentTimeMillis()
+        val previousFocusedTab = state.focusedTab
         hasSessionTabAction = true
         val targetWsId = if (!targetTab.isEssential) targetTab.workspaceId else state.activeWorkspaceId
         repository.saveLastSessionStateImmediate(targetWsId, tabId)
         viewModelScope.launch {
             repository.saveLastSessionState(targetWsId, tabId)
+            if (previousFocusedTab != null && previousFocusedTab.id != targetTab.id && !previousFocusedTab.isUnloaded) {
+                repository.updateTab(previousFocusedTab.copy(lastAccessed = nowMs))
+            }
             repository.updateTab(
                 targetTab.copy(
                     isUnloaded = false,
-                    lastAccessed = System.currentTimeMillis()
+                    lastAccessed = nowMs
                 )
             )
         }
@@ -1663,7 +1671,12 @@ class ZenBrowserViewModel(
             sortOrder = targetSortOrder,
             lastAccessed = System.currentTimeMillis()
         )
+        val previousFocusedTab = state.focusedTab
+        val nowMs = System.currentTimeMillis()
         viewModelScope.launch {
+            if (switchToTab && previousFocusedTab != null && !previousFocusedTab.isUnloaded) {
+                repository.updateTab(previousFocusedTab.copy(lastAccessed = nowMs))
+            }
             repository.insertTab(newTab)
             recordSanitizationMetrics(sanitized.strippedParamsCount, sanitized.upgradedToHttps)
             if (switchToTab) {
@@ -1707,7 +1720,15 @@ class ZenBrowserViewModel(
 
     fun switchToPromptedNewTab() {
         val prompt = sessionState.value.pendingNewTabSwitchPrompt ?: return
+        val state = uiState.value
+        val previousFocusedTab = state.focusedTab
+        val nowMs = System.currentTimeMillis()
         hasSessionTabAction = true
+        if (previousFocusedTab != null && previousFocusedTab.id != prompt.tabId && !previousFocusedTab.isUnloaded) {
+            viewModelScope.launch {
+                repository.updateTab(previousFocusedTab.copy(lastAccessed = nowMs))
+            }
+        }
         sessionState.update { sess ->
             if (sess.isSplitViewEnabled && sess.focusedPane == FocusedPane.SECONDARY) {
                 sess.copy(
@@ -3562,6 +3583,12 @@ class ZenBrowserViewModel(
         }
     }
 
+    fun updateShowBottomExtensionsButton(enabled: Boolean) {
+        updateSidebarConfig { cfg ->
+            cfg.copy(showBottomExtensionsButton = enabled)
+        }
+    }
+
     fun moveTopToolbarToolItem(item: TopToolbarToolItem, direction: Int) {
         updateSidebarConfig { cfg ->
             val current = cfg.enabledTopToolbarTools.toMutableList()
@@ -3633,11 +3660,103 @@ class ZenBrowserViewModel(
         }
     }
 
+    private var homeFeedJob: Job? = null
+
     fun updateHomeScreenContent(showWeather: Boolean? = null, showNews: Boolean? = null) {
         updateSidebarConfig { cfg ->
             cfg.copy(
                 showHomeScreenWeather = showWeather ?: cfg.showHomeScreenWeather,
                 showHomeScreenNews = showNews ?: cfg.showHomeScreenNews
+            )
+        }
+    }
+
+    fun refreshHomeFeedIfPermitted(context: android.content.Context, force: Boolean = false) {
+        val cfg = localSidebarConfig.value
+        val wantWeather = cfg.showHomeScreenWeather
+        val wantNews = cfg.showHomeScreenNews
+        val granted = com.example.data.ZenHomeFeedRepository.hasCoarseLocationPermission(context)
+
+        val currentFeed = sessionState.value.homeFeedState
+        if (!granted || (!wantWeather && !wantNews)) {
+            sessionState.update {
+                it.copy(
+                    homeFeedState = it.homeFeedState.copy(
+                        isLoading = false,
+                        locationPermissionGranted = granted
+                    )
+                )
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val isCacheFresh = currentFeed.lastFetchedAtMs > 0L &&
+            (now - currentFeed.lastFetchedAtMs) < 15 * 60_000L &&
+            (!wantWeather || currentFeed.weather != null) &&
+            (!wantNews || currentFeed.news.isNotEmpty())
+        if (!force && (currentFeed.isLoading || isCacheFresh)) {
+            if (currentFeed.locationPermissionGranted != granted) {
+                sessionState.update {
+                    it.copy(homeFeedState = it.homeFeedState.copy(locationPermissionGranted = granted))
+                }
+            }
+            return
+        }
+
+        homeFeedJob?.cancel()
+        sessionState.update {
+            it.copy(
+                homeFeedState = it.homeFeedState.copy(
+                    isLoading = true,
+                    locationPermissionGranted = true,
+                    errorMessage = null
+                )
+            )
+        }
+        val appContext = context.applicationContext
+        homeFeedJob = viewModelScope.launch {
+            val result = com.example.data.ZenHomeFeedRepository.fetchHomeFeed(
+                context = appContext,
+                wantWeather = wantWeather,
+                wantNews = wantNews
+            )
+            sessionState.update {
+                it.copy(
+                    homeFeedState = it.homeFeedState.copy(
+                        isLoading = false,
+                        weather = if (wantWeather) (result.weather ?: it.homeFeedState.weather) else null,
+                        news = if (wantNews) (if (result.news.isNotEmpty()) result.news else it.homeFeedState.news) else emptyList(),
+                        locationLabel = result.locationLabel ?: it.homeFeedState.locationLabel,
+                        locationPermissionGranted = true,
+                        lastFetchedAtMs = System.currentTimeMillis(),
+                        errorMessage = result.errorMessage
+                    )
+                )
+            }
+        }
+    }
+
+    fun onHomeLocationPermissionResult(context: android.content.Context, granted: Boolean) {
+        sessionState.update {
+            it.copy(
+                homeFeedState = it.homeFeedState.copy(
+                    locationPermissionGranted = granted,
+                    locationPromptDismissedInSession = if (granted) false else true
+                )
+            )
+        }
+        if (granted) {
+            refreshHomeFeedIfPermitted(context, force = true)
+        }
+    }
+
+    fun dismissHomeLocationPromptForSession() {
+        sessionState.update {
+            it.copy(
+                homeFeedState = it.homeFeedState.copy(
+                    locationPromptDismissedInSession = true
+                )
             )
         }
     }
@@ -5082,164 +5201,146 @@ class ZenBrowserViewModel(
             onDone(false, "Invalid Zen backup JSON file")
             return
         }
+        hasSessionTabAction = true
         viewModelScope.launch {
-            // Close active Gecko sessions
-            uiState.value.allTabs.forEach { tab ->
-                com.example.gecko.ZenGeckoManager.removeSession(tab.id)
-            }
+            try {
+                // Close active Gecko sessions & WebViews and clear per-tab navigation stacks
+                uiState.value.allTabs.forEach { tab ->
+                    tabHistoryStacks.remove(tab.id)
+                    tabForwardStacks.remove(tab.id)
+                    pendingLoginAttempts.remove(tab.id)
+                    com.example.gecko.ZenGeckoManager.removeSession(tab.id)
+                    com.example.ui.components.ZenWebViewManager.remove(tab.id)
+                }
 
-            // Clear existing tabs and history to overwrite per requirement
-            repository.clearAllTabs()
-            repository.clearAllHistory()
+                // Always overwrite existing tabs and history with the backup file's contents
+                repository.clearAllTabs()
+                repository.clearAllHistory()
 
-            if (backup.workspaces.isNotEmpty()) {
-                repository.clearAllWorkspaces()
-                backup.workspaces.forEach { repository.insertWorkspace(it) }
-            }
+                if (backup.workspaces.isNotEmpty()) {
+                    repository.clearAllWorkspaces()
+                    backup.workspaces.forEach { repository.insertWorkspace(it) }
+                } else {
+                    repository.ensureDefaultWorkspaceExists()
+                }
 
-            var activeRestoredTabId: String? = null
-            var activeRestoredWsId: String = backup.workspaces.firstOrNull()?.id ?: "default"
+                val defaultWsFallback = backup.workspaces.firstOrNull()?.id ?: "ws_default"
+                var activeRestoredTabId: String
+                var activeRestoredWsId: String
 
-            if (backup.tabs.isNotEmpty()) {
-                backup.tabs.forEach { repository.insertTab(it) }
-                activeRestoredTabId = backup.tabs.firstOrNull()?.id
-                activeRestoredWsId = backup.tabs.firstOrNull()?.workspaceId ?: activeRestoredWsId
-            } else {
-                val fallbackTabId = java.util.UUID.randomUUID().toString()
-                repository.insertTab(
-                    com.example.data.TabEntity(
-                        id = fallbackTabId,
-                        workspaceId = activeRestoredWsId,
-                        title = "New Tab",
-                        url = "zen://home",
-                        sortOrder = 0,
-                        lastAccessed = System.currentTimeMillis()
+                if (backup.tabs.isNotEmpty()) {
+                    backup.tabs.forEach { repository.insertTab(it) }
+                    val primaryCandidate = backup.tabs.firstOrNull { !it.isUnloaded && !it.isEssential }
+                        ?: backup.tabs.first()
+                    activeRestoredTabId = primaryCandidate.id
+                    activeRestoredWsId = primaryCandidate.workspaceId.ifBlank { defaultWsFallback }
+                } else {
+                    val fallbackTabId = "tab_${java.util.UUID.randomUUID().toString().take(8)}"
+                    repository.insertTab(
+                        com.example.data.TabEntity(
+                            id = fallbackTabId,
+                            workspaceId = defaultWsFallback,
+                            title = "New Tab",
+                            url = "zen://home",
+                            sortOrder = 0,
+                            lastAccessed = System.currentTimeMillis()
+                        )
                     )
-                )
-                activeRestoredTabId = fallbackTabId
-            }
+                    activeRestoredTabId = fallbackTabId
+                    activeRestoredWsId = defaultWsFallback
+                }
 
-            backup.shortcuts.forEach { repository.insertHomeShortcut(it) }
-            backup.customSearchEngines.forEach { repository.insertCustomSearchEngine(it) }
-            backup.passwords.forEach { repository.insertPassword(it) }
-            backup.sitePermissions.forEach {
-                repository.saveSitePermission(it.domain, it.permissionType, it.decision)
-            }
-            backup.sitePreferences.forEach { repository.saveSitePreference(it) }
-            backup.history.forEach { repository.insertHistoryEntry(it) }
+                if (backup.shortcuts.isNotEmpty()) {
+                    repository.clearAllHomeShortcuts()
+                    backup.shortcuts.forEach { repository.insertHomeShortcut(it) }
+                }
+                if (backup.customSearchEngines.isNotEmpty()) {
+                    repository.clearAllCustomSearchEngines()
+                    backup.customSearchEngines.forEach { repository.insertCustomSearchEngine(it) }
+                }
+                if (backup.passwords.isNotEmpty()) {
+                    repository.clearAllPasswords()
+                    backup.passwords.forEach { repository.insertPassword(it) }
+                }
+                if (backup.sitePermissions.isNotEmpty()) {
+                    repository.clearAllSitePermissions()
+                    backup.sitePermissions.forEach {
+                        repository.saveSitePermission(it.domain, it.permissionType, it.decision)
+                    }
+                }
+                if (backup.sitePreferences.isNotEmpty()) {
+                    repository.clearAllSitePreferences()
+                    backup.sitePreferences.forEach { repository.saveSitePreference(it) }
+                }
+                backup.history.forEach { repository.insertHistoryEntry(it) }
 
-            if (activeRestoredTabId != null) {
+                repository.saveLastSessionStateImmediate(activeRestoredWsId, activeRestoredTabId)
+                repository.saveLastSessionState(activeRestoredWsId, activeRestoredTabId)
+
                 sessionState.update {
                     it.copy(
                         activeTabId = activeRestoredTabId,
                         activeWorkspaceId = activeRestoredWsId,
-                        splitViewActive = false,
-                        secondarySplitTabId = null
+                        isSplitViewEnabled = false,
+                        secondarySplitTabId = null,
+                        focusedPane = FocusedPane.PRIMARY,
+                        isSelectingSplitTabs = false,
+                        selectedSplitTabIds = emptyList(),
+                        pendingCreatedTabs = emptyMap(),
+                        desktopModeTabIds = emptySet(),
+                        pendingNewTabSwitchPrompt = null
                     )
                 }
-            }
 
-            updateSidebarConfig { cfg ->
-                cfg.copy(
-                    readingTheme = com.example.data.ReadingTheme.fromId(backup.readingTheme),
-                    readingFontSizeSp = backup.readingFontSizeSp.coerceIn(14, 28),
-                    readingFont = com.example.data.ReadingFont.fromId(backup.readingFont),
-                    forceDarkWebpages = backup.forceDarkWebpages,
-                    pageZoomPercent = backup.pageZoomPercent.coerceIn(50, 200),
-                    autoUnloadMinutes = backup.autoUnloadMinutes.coerceAtLeast(0)
-                )
+                updateSidebarConfig { cfg ->
+                    cfg.copy(
+                        readingTheme = com.example.data.ReadingTheme.fromId(backup.readingTheme),
+                        readingFontSizeSp = backup.readingFontSizeSp.coerceIn(14, 28),
+                        readingFont = com.example.data.ReadingFont.fromId(backup.readingFont),
+                        forceDarkWebpages = backup.forceDarkWebpages,
+                        pageZoomPercent = backup.pageZoomPercent.coerceIn(50, 200),
+                        autoUnloadMinutes = backup.autoUnloadMinutes.coerceAtLeast(0)
+                    )
+                }
+                val msg = "Restored and overwritten ${backup.tabs.size} tabs, ${backup.history.size} history & ${backup.workspaces.size} workspaces"
+                showBanner(msg)
+                onDone(true, msg)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                onDone(false, t.message ?: "Restore failed")
             }
-            val msg = "Restored and overwritten ${backup.tabs.size} tabs, ${backup.history.size} history & ${backup.workspaces.size} workspaces"
-            showBanner(msg)
-            onDone(true, msg)
         }
     }
 
     fun resetEverythingToDefaults() {
+        hasSessionTabAction = true
+        saveSidebarConfigJob?.cancel()
+        hasPendingSidebarConfigWrite = false
         viewModelScope.launch {
-            // Close active Gecko sessions
             uiState.value.allTabs.forEach { tab ->
+                tabHistoryStacks.remove(tab.id)
+                tabForwardStacks.remove(tab.id)
+                pendingLoginAttempts.remove(tab.id)
                 com.example.gecko.ZenGeckoManager.removeSession(tab.id)
+                com.example.ui.components.ZenWebViewManager.remove(tab.id)
             }
+            animatedDownloadIds.clear()
+            com.example.gecko.ZenScrollStore.clearAll(com.example.gecko.ZenGeckoManager.getAppContext())
 
-            // Wipe database tables
-            repository.clearAllTabs()
-            repository.clearAllHistory()
-            repository.clearAllWorkspaces()
-            repository.clearAllOfflinePages()
-            repository.clearAllDownloads()
+            repository.resetAllDataToDefaults()
 
-            // Seed default workspaces
-            val defaultWs = com.example.data.WorkspaceEntity(
-                id = "default",
-                name = "Personal",
-                iconKey = "folder",
-                accentThemeId = "cyan",
-                sortOrder = 0
-            )
-            val workWs = com.example.data.WorkspaceEntity(
-                id = "work",
-                name = "Work",
-                iconKey = "briefcase",
-                accentThemeId = "purple",
-                sortOrder = 1
-            )
-            repository.insertWorkspace(defaultWs)
-            repository.insertWorkspace(workWs)
-
-            // Seed initial tab
-            val freshTabId = java.util.UUID.randomUUID().toString()
-            val freshTab = com.example.data.TabEntity(
-                id = freshTabId,
-                workspaceId = "default",
-                title = "New Tab",
-                url = "zen://home",
-                sortOrder = 0,
-                lastAccessed = System.currentTimeMillis()
-            )
-            repository.insertTab(freshTab)
-
-            // Reset home shortcuts
-            val defaultShortcuts = listOf(
-                com.example.data.HomeShortcutEntity("sc_1", "Google", "https://google.com", 0),
-                com.example.data.HomeShortcutEntity("sc_2", "YouTube", "https://youtube.com", 1),
-                com.example.data.HomeShortcutEntity("sc_3", "GitHub", "https://github.com", 2),
-                com.example.data.HomeShortcutEntity("sc_4", "Reddit", "https://reddit.com", 3),
-                com.example.data.HomeShortcutEntity("sc_5", "Wikipedia", "https://wikipedia.org", 4),
-                com.example.data.HomeShortcutEntity("sc_6", "Hacker News", "https://news.ycombinator.com", 5),
-                com.example.data.HomeShortcutEntity("sc_7", "Perplexity", "https://perplexity.ai", 6)
-            )
-            defaultShortcuts.forEach { repository.insertHomeShortcut(it) }
-
-            // Reset preferences in DataStore
-            val freshSidebarCfg = com.example.data.SidebarConfig()
+            val freshSidebarCfg = com.example.data.SidebarConfig(hasCompletedTutorial = true)
             val freshPrivacyCfg = com.example.data.PrivacyConfig()
-            repository.saveSidebarConfig(freshSidebarCfg)
-            repository.savePrivacyConfig(freshPrivacyCfg)
             localSidebarConfig.value = freshSidebarCfg
             localPrivacyConfig.value = freshPrivacyCfg
+            repository.saveLastSessionStateImmediate("ws_default", "tab_open_1")
 
-            // Reset session
-            sessionState.update {
-                it.copy(
-                    activeTabId = freshTabId,
-                    activeWorkspaceId = "default",
-                    isSidebarOpen = false,
-                    splitViewActive = false,
-                    secondarySplitTabId = null,
-                    activeModalSheet = null,
-                    showCustomColorPicker = false,
-                    showAdBlockStatsModal = false,
-                    showMediaCaptureSheet = false,
-                    showBoxPanel = false,
-                    activeAiSidePanel = null,
-                    activeFindInPageTabId = null,
-                    isFindInPageVisible = false,
-                    isDesktopMode = false,
-                    currentZoomPercent = 100,
-                    statusBannerMessage = "Browser reset to factory defaults"
-                )
-            }
+            sessionState.value = TransientSessionState(
+                activeTabId = "tab_open_1",
+                activeWorkspaceId = "ws_default",
+                statusBannerMessage = "Browser reset to factory defaults"
+            )
         }
     }
 

@@ -532,6 +532,7 @@ data class SidebarConfig(
         TopToolbarToolItem.HOME,
         TopToolbarToolItem.EXTENSIONS
     ),
+    val showBottomExtensionsButton: Boolean = false,
     val pinnedExtensionIds: Set<String> = setOf("ff_ublock_origin")
 )
 
